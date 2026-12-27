@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- screen: dark face, light frame (the top-right corner is drawn by the signal) -->
+  <rect x="27.03" y="41.14" width="44.65" height="30.62" rx="7.48" fill="#0F2A42"/>
+  <path d="M71.68 48.62 V64.28 a7.48 7.48 0 0 1 -7.48 7.48 H34.51 a7.48 7.48 0 0 1 -7.48 -7.48 V48.62 a7.48 7.48 0 0 1 7.48 -7.48 H64.2" fill="none" stroke="#E6EBF0" stroke-width="6.54"/>
+  <!-- signal: the corner of the frame, and one echo outside it -->
+  <path d="M64.2 41.14 a7.48 7.48 0 0 1 7.48 7.48" fill="none" stroke="#5CC8FF" stroke-width="6.54"/>
+  <path d="M64.2 30.62 a18 18 0 0 1 18 18" fill="none" stroke="#5CC8FF" stroke-width="6.54" stroke-linecap="round"/>
+  <!-- play -->
+  <path d="M45.59 50.38 L56.05 56.45 L45.59 62.53 Z" fill="#5CC8FF" stroke="#5CC8FF" stroke-width="3.74" stroke-linejoin="round"/>
+</svg>

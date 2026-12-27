@@ -1,0 +1,40 @@
+# ===== 公開しないもの =====
+# 資格情報、端末の接続先、計測の記録、作業メモ、書き換える前の文書は、すべて private/ に置く。
+# このフォルダは push しない（中身の説明は private/README.md）。
+/private/
+
+# 念のため（private/ の外に同じ種類のものができても入らないようにする）
+.smb
+smb-credentials
+device-address
+*.jks
+*.keystore
+keystore.properties
+*.pem
+*.p12
+.env
+*.log
+
+# ===== ビルドの生成物と道具の作業フォルダ =====
+.gradle/
+.kotlin/
+.cxx/
+build/
+*.apk
+*.aab
+*.idsig
+__pycache__/
+*.pyc
+
+# ===== 開発機ごとの設定 =====
+local.properties
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# ===== 取得する第三者のソース（FFmpeg。取得の手順は README） =====
+/ffmpeg-ext/jni/ffmpeg/
+
+# ===== 配る物の置き場（Release に置く。リポジトリには入れない） =====
+/dist/

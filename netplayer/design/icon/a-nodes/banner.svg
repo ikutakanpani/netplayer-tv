@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="320" height="180">
+  <defs><linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="180"><stop offset="0" stop-color="#245481"/><stop offset="1" stop-color="#1A3D5E"/></linearGradient></defs>
+  <rect width="320" height="180" fill="url(#bg)"/>
+  <g transform="translate(-24.25 9) scale(1.5)">
+  <defs>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="108" height="108">
+      <rect width="108" height="108" fill="#fff"/><circle cx="41.5" cy="32.35" r="10.4" fill="#000"/><circle cx="41.5" cy="75.65" r="10.4" fill="#000"/><circle cx="79" cy="54" r="10.4" fill="#000"/>
+    </mask>
+  </defs>
+  <g>
+    <!-- links: a play triangle whose edges are the links between three nodes -->
+    <polygon points="41.5,32.35 41.5,75.65 79,54" fill="#3583B7" stroke="#5CC8FF" stroke-width="6.6" stroke-linejoin="round" mask="url(#cut)"/>
+    <!-- nodes -->
+    <circle cx="41.5" cy="32.35" r="8" fill="#EEF3F7"/>
+    <circle cx="41.5" cy="75.65" r="8" fill="#EEF3F7"/>
+    <circle cx="79" cy="54" r="8" fill="#EEF3F7"/>
+  </g>
+  </g>
+  <text x="119.25" y="103.5" font-family="Adwaita Sans, Inter, FreeSans, sans-serif" font-weight="800" font-size="38" letter-spacing="-0.4" fill="#EEF3F7"><tspan fill="#5CC8FF">Net</tspan>Player</text>
+</svg>

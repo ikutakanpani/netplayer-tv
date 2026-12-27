@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <!-- NetPlayer mark only, transparent ground. Triangle centroid at (54,54); the whole mark fits the 66 dp safe circle (radius 33). -->
+  <defs>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="108" height="108">
+      <rect width="108" height="108" fill="#fff"/><circle cx="41.5" cy="32.35" r="10.4" fill="#000"/><circle cx="41.5" cy="75.65" r="10.4" fill="#000"/><circle cx="79" cy="54" r="10.4" fill="#000"/>
+    </mask>
+  </defs>
+  <g>
+    <!-- links: a play triangle whose edges are the links between three nodes -->
+    <polygon points="41.5,32.35 41.5,75.65 79,54" fill="#3583B7" stroke="#5CC8FF" stroke-width="6.6" stroke-linejoin="round" mask="url(#cut)"/>
+    <!-- nodes -->
+    <circle cx="41.5" cy="32.35" r="8" fill="#EEF3F7"/>
+    <circle cx="41.5" cy="75.65" r="8" fill="#EEF3F7"/>
+    <circle cx="79" cy="54" r="8" fill="#EEF3F7"/>
+  </g>
+</svg>
