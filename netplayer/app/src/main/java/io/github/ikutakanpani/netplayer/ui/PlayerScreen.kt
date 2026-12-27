@@ -99,6 +99,9 @@ private const val SEEK_TO_START_MS = Long.MIN_VALUE / 2
 
 /** ファイルを移るとき、移る先のファイル名を何ミリ秒出すか。 */
 private const val FLASH_MS = 2_000L
+
+/** 音量ブーストの選択肢（dB）。決定を押すたびに、この順で替わる。 */
+private val BOOST_STEPS = listOf(0, 6, 12)
 /** 移動で開いたファイルを、この時間より短く見ただけで次へ移るときは、位置を保存しない。 */
 private const val PASS_THROUGH_MS = 10_000L
 
@@ -455,6 +458,9 @@ private class PlayerSession(
     var flash by mutableStateOf<String?>(null)
         private set
 
+    /** 音量ブースト（dB。0 = オフ）。再生中のメニューで選ぶ。ファイルごとに覚える。 */
+    var boostDb by mutableStateOf(0)
+
     /** 診断の表示。はじめは設定の値。メニューでの切り替えはこの画面のあいだだけ効く（設定は書き換えない）。 */
     var diagnosticsOn by mutableStateOf(app.settings.diagnostics)
         private set
@@ -557,6 +563,9 @@ private class PlayerSession(
         if (plan.start is PlayerStartAt.At) lastPositionMs = plan.start.ms
         current = plan
         entry = plan.entry
+        // 音量ブーストは、ファイルごとに覚えた値にする（覚えていなければオフ）
+        boostDb = app.boost.get(server.id, plan.entry.path, plan.entry.size)
+        controller.boostDb = boostDb
         started = false
         fault = null
         retryWhenOnline = false
@@ -1394,6 +1403,19 @@ private class PlayerSession(
                 action = { chooseAudio(track) },
             )
         }
+        // 音量ブースト: 決定を押すたびに、オフ → +6dB → +12dB → オフ。ファイルごとに覚える。
+        // 上限を超える分はリミッターが抑えるので、上げても音は割れない
+        rows += PlayerMenuRow(
+            label = "音量ブースト",
+            value = if (boostDb == 0) "オフ" else "+${boostDb}dB",
+            action = {
+                val next = BOOST_STEPS[(BOOST_STEPS.indexOf(boostDb) + 1) % BOOST_STEPS.size]
+                boostDb = next
+                controller.boostDb = next
+                val target = entry
+                app.writeLater { app.boost.set(server.id, target.path, target.size, next) }
+            },
+        )
         rows += PlayerMenuRow(
             label = "再生情報",
             heading = "表示",

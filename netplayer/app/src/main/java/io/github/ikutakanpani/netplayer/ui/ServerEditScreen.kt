@@ -315,6 +315,7 @@ fun ServerEditScreen(app: AppServices, server: Server?, onDone: () -> Unit) {
                     app.servers.delete(initial.id)
                     // 登録を消せたら、そのサーバの再生位置の記録も消す（仕様書 7.8 節）
                     app.resume.deleteServer(initial.id)
+                    app.boost.deleteServer(initial.id)
                 }
                 app.closeSource(initial.id)
                 if (app.lastListing?.serverId == initial.id) app.lastListing = null

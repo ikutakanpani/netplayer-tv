@@ -3,6 +3,7 @@ package io.github.ikutakanpani.netplayer
 import android.content.Context
 import android.util.Log
 import io.github.ikutakanpani.netplayer.source.FileSources
+import io.github.ikutakanpani.netplayer.store.BoostStore
 import io.github.ikutakanpani.netplayer.store.ResumeStore
 import io.github.ikutakanpani.netplayer.store.ServerStore
 import io.github.ikutakanpani.netplayer.store.SettingsStore
@@ -19,6 +20,7 @@ class AppServices(val context: Context) {
     val servers = ServerStore(context)
     val resume = ResumeStore(context)
     val settings = SettingsStore(context)
+    val boost = BoostStore(context)
 
     /** 作った FileSource と、作ったときの登録（つなぎ方が変わったかを見分けるため）。 */
     private class Held(val server: Server, val source: FileSource)

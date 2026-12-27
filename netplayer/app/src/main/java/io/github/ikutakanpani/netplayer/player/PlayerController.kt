@@ -1,7 +1,12 @@
 package io.github.ikutakanpani.netplayer.player
 
 import android.app.Activity
+import android.content.Context
 import android.hardware.display.DisplayManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.Build
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +26,10 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.TimestampAdjuster
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import io.github.ikutakanpani.netplayer.audio.LoudnessAudioProcessor
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
@@ -72,6 +81,9 @@ class PlayerController(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
+
+    /** 多チャンネルの混ぜ・増幅・リミッター。プレーヤーを作り直しても、同じものを使い回す（増幅の値を引き継ぐ）。 */
+    private val loudness = LoudnessAudioProcessor { outputIsStereoOnly() }
 
     private var uri: Uri? = null
     private var sourceFactory: DataSource.Factory? = null
@@ -129,6 +141,40 @@ class PlayerController(
         start()
     }
 
+    /**
+     * 音量ブースト（dB。0 = オフ）。再生中に変えると、すぐ効く。上限を超える分はリミッターが抑えるので、音は割れない。
+     */
+    var boostDb: Int
+        get() = loudness.boostDb
+        set(value) {
+            loudness.boostDb = value
+        }
+
+    /**
+     * いまの出力先が、PCM を 2ch までしか受けないか（そのときだけ、5.1ch・7.1ch をアプリの中で 2ch に混ぜる）。
+     *
+     * - 端末が 5.1ch の PCM をミキサーを通さずに出せるなら、受ける機器がつながっている。混ぜない
+     * - HDMI の出力があれば、その申告で決める。6ch 以上を申告しているか、申告が空（決まっていない）なら、混ぜない
+     *   （HDMI のほかの出力（内部のスピーカー用など）は、申告が空のことが多いので見ない。実機で確認）
+     * - HDMI の出力がなければ（テレビの内蔵スピーカー、Bluetooth など）、2ch とみなして混ぜる
+     */
+    private fun outputIsStereoOnly(): Boolean {
+        val surround = android.media.AudioFormat.Builder()
+            .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(48_000)
+            .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_5POINT1)
+            .build()
+        val media = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29 && AudioTrack.isDirectPlaybackSupported(surround, media)) return false
+        val hdmi = activity.getSystemService(AudioManager::class.java)
+            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.type in HDMI_DEVICE_TYPES }
+        return hdmi.none { d -> d.channelCounts.isEmpty() || d.channelCounts.any { it > 2 } }
+    }
+
     fun playPause() {
         val p = player ?: return
         if (p.isPlaying || p.playWhenReady) p.pause() else p.play()
@@ -150,10 +196,10 @@ class PlayerController(
     fun audioTracks(): List<AudioTrackInfo> {
         val p = player ?: return emptyList()
         return audioEntries(p).mapIndexed { index, (group, i) ->
-            val supported = group.isTrackSupported(i)
+            val supported = playable(group, i)
             AudioTrackInfo(
                 index = index,
-                label = audioLabel(group.getTrackFormat(i), supported),
+                label = audioLabel(group.getTrackFormat(i), supported, exceeds = exceedsCapabilities(group, i)),
                 selected = group.isTrackSelected(i),
                 playable = supported,
             )
@@ -163,7 +209,7 @@ class PlayerController(
     fun selectAudio(index: Int) {
         val p = player ?: return
         val (group, i) = audioEntries(p).getOrNull(index) ?: return
-        if (!group.isTrackSupported(i)) return
+        if (!playable(group, i)) return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
             .build()
@@ -213,6 +259,13 @@ class PlayerController(
             append("表示 ${m.physicalWidth}×${m.physicalHeight} ${"%.2f".format(m.refreshRate)}Hz\n")
             append("描画 ${c?.renderedOutputBufferCount ?: 0}  コマ落ち ${c?.droppedBufferCount ?: 0}\n")
             append("バッファ ${p.totalBufferedDuration / 1000} 秒")
+            // 音声の処理（混ぜ・増幅）が働いているときだけ、その中身と、リミッターがいちばん深く下げた幅を出す
+            if (loudness.isMixing() || loudness.boostDb != 0) {
+                append("\n音量 ")
+                if (loudness.isMixing()) append("2ch に混ぜる ")
+                if (loudness.boostDb != 0) append("ブースト +${loudness.boostDb}dB ")
+                append("抑えた幅 ${"%.1f".format(loudness.deepestReductionDb())}dB")
+            }
             // 188 バイトでない TS のときだけ、見分けた結果を出す（詰め替えが効いているかを実機で確かめるため）
             val packetSize = tsFacts.packetSize
             if (isTs && packetSize != TS_PACKET_SIZE) {
@@ -252,7 +305,18 @@ class PlayerController(
             val all = MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
             if (MimeTypes.isVideo(mime)) all.filter { it.hardwareAccelerated } else all
         }
-        val renderers = DefaultRenderersFactory(activity)
+        // 音声の出力の手前に、多チャンネルの混ぜ・増幅・リミッターの処理を差し込む（audio/LoudnessAudioProcessor）
+        val renderers = object : DefaultRenderersFactory(activity) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                .setAudioProcessors(arrayOf<AudioProcessor>(loudness))
+                .build()
+        }
             .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(false)
             // 端末のデコーダが先。なければ同梱の FFmpeg（DTS）
@@ -445,7 +509,7 @@ class PlayerController(
                 if (group.type != C.TRACK_TYPE_AUDIO) continue
                 for (i in 0 until group.length) {
                     hasAudio = true
-                    if (group.isTrackSupported(i)) playableAudio = true
+                    if (playable(group, i)) playableAudio = true
                     else if (firstUnsupported == null) firstUnsupported = group.getTrackFormat(i)
                 }
             }
@@ -657,7 +721,21 @@ class PlayerController(
         !NalUnitUtil.parseSpsNalUnit(csd, off + 3, csd.size).frameMbsOnlyFlag
     }.getOrDefault(false)
 
-    private fun audioLabel(f: Format, supported: Boolean): String {
+    /**
+     * そのトラックを再生できるとみなすか。
+     *
+     * 端末のデコーダが申告する範囲を超える形式（例: AAC の 96kHz。申告は 48kHz まで）は、Media3 が
+     * 「申告の範囲を超える」と判定するが、ほかに再生できるトラックがなければ選んで再生を試み、実際には鳴ることが多い。
+     * これを「非対応」と扱うと、鳴っているのに「対応していません」と出る（利用者の報告）。再生を試みるものは、再生できるものに数える。
+     */
+    private fun playable(group: Tracks.Group, index: Int): Boolean =
+        group.isTrackSupported(index, /* allowExceedsCapabilities= */ true)
+
+    /** デコーダの申告の範囲を超える形式か（再生は試みる。鳴るかは保証しない）。 */
+    private fun exceedsCapabilities(group: Tracks.Group, index: Int): Boolean =
+        group.getTrackSupport(index) == C.FORMAT_EXCEEDS_CAPABILITIES
+
+    private fun audioLabel(f: Format, supported: Boolean, exceeds: Boolean = false): String {
         val name = codecName(f.sampleMimeType)
         val channels = when (f.channelCount) {
             1 -> "モノラル"
@@ -688,12 +766,15 @@ class PlayerController(
         val notes = ArrayList<String>()
         when {
             !supported -> notes += "非対応"
-            f.sampleMimeType !in GUARANTEED_AUDIO -> notes += "保証外"
+            // デコーダの申告の範囲を超える形式（96kHz の AAC など）も、鳴るかを保証しない
+            exceeds || f.sampleMimeType !in GUARANTEED_AUDIO -> notes += "保証外"
         }
         if (f.label == HdmvTrueHdCoreReader.LABEL_TRUEHD_CORE) notes += "TrueHD の中核"
         val mark = if (notes.isEmpty()) "" else "（${notes.joinToString("・")}）"
         // 分からない項目（非対応の形式のチャンネル数など）は飛ばして、空白を余らせない
-        val head = listOf(name, channels, bits).filter { it.isNotEmpty() }.joinToString(" ")
+        // 48kHz を超えるサンプリング周波数は出す（例: 「AAC 2ch 96kHz」。端末のデコーダの申告を超えることがある）
+        val rate = if (f.sampleRate > 48_000) "${f.sampleRate / 1000}kHz" else ""
+        val head = listOf(name, channels, bits, rate).filter { it.isNotEmpty() }.joinToString(" ")
         return "$head$language$mark"
     }
 
@@ -786,6 +867,9 @@ class PlayerController(
         private const val SEEK_DEBOUNCE_MS = 400L
         private const val TICK_MS = 500L
         private const val PREPARE_TIMEOUT_MS = 20_000L
+
+        /** HDMI の出力の種類（HDMI、HDMI ARC、HDMI eARC = 29。eARC の定数は API 31 からなので、数で書く）。 */
+        private val HDMI_DEVICE_TYPES = setOf(AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, 29)
         private const val NOTICE_MS = 5_000L
         private const val DISPLAY_SWITCH_TIMEOUT_MS = 5_000L
         private const val DISPLAY_SETTLE_MS = 1_500L
