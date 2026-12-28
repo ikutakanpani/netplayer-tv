@@ -29,7 +29,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Media3 の MKV の読み手に、2 つの直しを足したもの（仕様書 7.10 節）。
+ * Media3 の MKV の読み手に、2 つの直しを足したもの（仕様書 7.10 節）。索引のないファイルのシーク（M3）と、索引の
+ * 場所が壊れているファイルの読み直し（M4）に要る値（最初の Cluster の位置、時刻の単位）も、ここで拾う。
  *
  * <p><b>1. 読めない形で圧縮されたトラックを読み飛ばす。</b> Media3 の MKV の読み手は、トラックの中身の圧縮のうち
  * 「先頭のバイトの省略」（ContentCompAlgo = 3）だけを読める。ファイルに、ほかの圧縮の種類（zlib = 0 など）、0 でない圧縮の
@@ -44,7 +45,7 @@ import java.util.Map;
  * <p><b>2. 先頭の目次が「末尾の目次」だけを指しているファイルで、シークの索引の場所を教える。</b> 先頭の目次（SeekHead）に
  * シークの索引（Cues）の場所がなく、末尾にあるもう 1 つの目次の場所だけが書いてあるファイルがある。Media3 は先頭の目次
  * しか見ないので、索引がないものとして扱い、シークできないファイルになる（早送りと巻き戻しが効かない。実機で確認）。
- * 末尾の目次から索引の場所を読むのは {@link ChainedSeekHeadExtractor} で、ここでは、先頭の目次の「目次を指す行」を
+ * 末尾の目次から索引の場所を読むのは {@link MkvSeekExtractor} で、ここでは、先頭の目次の「目次を指す行」を
  * 「索引を指す行」に読み替えて、Media3 の標準の流れ（索引を読みに行って戻る）に乗せる。
  */
 public final class LenientMatroskaExtractor extends MatroskaExtractor {
@@ -56,6 +57,8 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
   static final int ID_SEEK_POSITION = 0x53AC;
   static final int ID_CUES = 0x1C53BB6B;
   private static final int ID_TRACK_ENTRY = 0xAE;
+  private static final int ID_CLUSTER = 0x1F43B675;
+  private static final int ID_TIMECODE_SCALE = 0x2AD7B1;
   private static final int ID_CONTENT_ENCODING_ORDER = 0x5031;
   private static final int ID_CONTENT_ENCODING_SCOPE = 0x5032;
   private static final int ID_CONTENT_COMPRESSION_ALGORITHM = 0x4254;
@@ -71,6 +74,15 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
 
   /** いま読んでいる目次の行を、索引を指す行に読み替えたかどうか。 */
   private boolean currentSeekEntryReplaced;
+
+  /** 目次の「索引を指す行」を無視するか（索引の場所が壊れているファイルの読み直し）。 */
+  private boolean ignoreCues;
+  /** 目次に「索引を指す行」があったか（読み替えたものを含む）。 */
+  private boolean sawCuesEntry;
+  /** 最初の Cluster の中身の位置。まだ着いていなければ -1。 */
+  private long firstClusterContentPosition = -1;
+  /** 時刻の単位（ナノ秒）。書いてなければ 100 万（1 ミリ秒）。 */
+  private long timecodeScaleNs = 1_000_000;
 
   public LenientMatroskaExtractor() {
     // Media3 の DefaultExtractorsFactory が既定で作るものと同じ引数
@@ -95,7 +107,7 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
   private static Extractor[] replace(Extractor[] extractors) {
     for (int i = 0; i < extractors.length; i++) {
       if (extractors[i].getClass() == MatroskaExtractor.class) {
-        extractors[i] = new ChainedSeekHeadExtractor(new LenientMatroskaExtractor());
+        extractors[i] = new MkvSeekExtractor(new LenientMatroskaExtractor());
       }
     }
     return extractors;
@@ -106,6 +118,23 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
     chainedCuesPosition = positionInSegment;
   }
 
+  /** 目次の「索引を指す行」を無視させる。先頭から読み直す前に呼ぶ。 */
+  void setIgnoreCues() {
+    ignoreCues = true;
+  }
+
+  boolean sawCuesEntry() {
+    return sawCuesEntry;
+  }
+
+  long firstClusterContentPosition() {
+    return firstClusterContentPosition;
+  }
+
+  long timecodeScaleNs() {
+    return timecodeScaleNs;
+  }
+
   @Override
   protected void startMasterElement(int id, long contentPosition, long contentSize)
       throws ParserException {
@@ -113,6 +142,8 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
       skipCurrentTrack = false;
     } else if (id == ID_SEEK) {
       currentSeekEntryReplaced = false;
+    } else if (id == ID_CLUSTER && firstClusterContentPosition < 0) {
+      firstClusterContentPosition = contentPosition;
     }
     super.startMasterElement(id, contentPosition, contentSize);
   }
@@ -128,16 +159,20 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
       skipCurrentTrack = true;
       return;
     }
+    if (id == ID_TIMECODE_SCALE && value > 0) {
+      timecodeScaleNs = value;
+    }
     super.integerElement(id, value);
   }
 
   @Override
   protected void binaryElement(int id, int contentSize, ExtractorInput input) throws IOException {
-    if (id != ID_SEEK_ID || chainedCuesPosition < 0 || contentSize < 1 || contentSize > 4) {
+    if (id != ID_SEEK_ID || contentSize < 1 || contentSize > 4) {
       super.binaryElement(id, contentSize, input);
       return;
     }
-    // 目次の行が指す要素の番号を先に読む。「目次」を指す行なら、「索引」を指す行として渡す
+    // 目次の行が指す要素の番号を先に読む。末尾の目次から索引の場所が分かっているときは、「目次」を指す行を、
+    // 「索引」を指す行として渡す。索引を無視するときは、「索引」を指す行を、Media3 が見ない行にする
     byte[] idBytes = new byte[4];
     input.readFully(idBytes, 4 - contentSize, contentSize);
     int seekId =
@@ -145,9 +180,16 @@ public final class LenientMatroskaExtractor extends MatroskaExtractor {
             | ((idBytes[1] & 0xFF) << 16)
             | ((idBytes[2] & 0xFF) << 8)
             | (idBytes[3] & 0xFF);
-    if (seekId == ID_SEEK_HEAD) {
+    if (seekId == ID_CUES) {
+      sawCuesEntry = true;
+      if (ignoreCues) {
+        // Media3 が見ない番号（詰め物）に替える。索引は読みに行かなくなる
+        idBytes = new byte[] {0, 0, 0, (byte) 0xEC};
+      }
+    } else if (seekId == ID_SEEK_HEAD && chainedCuesPosition >= 0) {
       idBytes = new byte[] {0x1C, 0x53, (byte) 0xBB, 0x6B};
       currentSeekEntryReplaced = true;
+      sawCuesEntry = true;
     }
     super.binaryElement(id, 4, new DefaultExtractorInput(new ArrayReader(idBytes), 0, 4));
   }
