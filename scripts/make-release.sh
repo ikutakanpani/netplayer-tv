@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # GitHub の Release を作り、dist/<タグ>/ の配布物を添付する（配る人の作業用）。
 # 使い方:
-#   scripts/make-release.sh v0.2.5             Release を作る（トークンは、その場で聞く）
-#   scripts/make-release.sh v0.2.5 --dry-run   何をするかを出すだけ。GitHub へは何も送らない
+#   scripts/make-release.sh v0.2.5               Release を作る
+#   scripts/make-release.sh v0.2.5 --dry-run     何をするかを出すだけ。GitHub へは何も送らない
+#   scripts/make-release.sh v0.2.5 --ask-token   トークンを、その場で聞く（git の資格情報を使わない）
 # 前提:
 #   - dist/<タグ>/ に、netplayer-<版>.apk、ffmpeg-*-source.tar.gz、jcifs-*-sources.jar、SHA256SUMS.txt、
 #     RELEASE-NOTES.md がある（dist/ はリポジトリに入れていない。配る人の手元で作る）
 #   - 手元の main が push 済み（Release のタグは、いまの HEAD のコミットに付ける）
-# トークン: GitHub の個人用アクセストークン。このリポジトリの Contents に「Read and write」が要る。
-#   環境変数 GITHUB_TOKEN があればそれを使う。なければ、画面に出さずに聞く。どこにも保存しない。
+# トークン: このリポジトリの Contents に「Read and write」が要る（個人用アクセストークンなど）。次の順で探す。
+#   1. 環境変数 GITHUB_TOKEN
+#   2. git が push に使う資格情報（git credential fill）。VS Code の中の端末では、VS Code が GitHub に
+#      サインインしていれば、それが使われる（git push でトークンを聞かれないのと同じ仕組み）。
+#      git に資格情報の入手先（GIT_ASKPASS か credential.helper）が設定されているときだけ試す
+#   3. その場で、画面に出さずに聞く
+#   どれも、このスクリプトは保存しない。画面にも出さない。
 # 要るもの: git、curl、python3、sha256sum。
 set -euo pipefail
 unset CDPATH
@@ -17,7 +23,14 @@ die() { echo "make-release: $*" >&2; exit 1; }
 
 TAG="${1:-}"
 DRY=0
-[ "${2:-}" = "--dry-run" ] && DRY=1
+ASK=0
+for a in "${@:2}"; do
+  case "$a" in
+    --dry-run) DRY=1 ;;
+    --ask-token) ASK=1 ;;
+    *) die "分からない引数: $a" ;;
+  esac
+done
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "タグを v0.2.5 の形で渡す"
 VERSION="${TAG#v}"
 
@@ -61,9 +74,19 @@ if [ "$DRY" = 1 ]; then echo "（--dry-run。GitHub へは何も送っていな�
 
 # --- トークン（引数や画面に出さない。curl へは、権限を絞った一時ファイルで渡す）
 TOKEN="${GITHUB_TOKEN:-}"
-if [ -z "$TOKEN" ]; then
-  read -rsp "GitHub のトークン: " TOKEN; echo
+SOURCE="環境変数 GITHUB_TOKEN"
+if [ -z "$TOKEN" ] && [ "$ASK" = 0 ] \
+    && { [ -n "${GIT_ASKPASS:-}" ] || [ -n "$(git config --get-all credential.helper || true)" ]; }; then
+  # git が push に使うのと同じ資格情報をもらう（端末では聞かせない。入手先が答えなければ、次へ進む）
+  TOKEN="$(printf 'protocol=https\nhost=github.com\npath=%s/%s.git\n\n' "$OWNER" "$REPO" \
+    | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p' || true)"
+  SOURCE="git の資格情報"
 fi
+if [ -z "$TOKEN" ]; then
+  read -rsp "GitHub のトークン: " TOKEN || true; echo
+  SOURCE="入力"
+fi
+echo "トークン: $SOURCE を使う"
 [ -n "$TOKEN" ] || die "トークンが空"
 TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/make-release.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -84,7 +107,7 @@ print(json.dumps({"tag_name": tag, "target_commitish": sha, "name": "NetPlayer "
                   "body": open(notes, encoding="utf-8").read(), "draft": True, "prerelease": False}))
 P
 code="$(api -X POST "$API/releases" -H 'Content-Type: application/json' --data-binary @"$TMP/create.json")"
-[ "$code" = 201 ] || fail "Release を作れなかった（HTTP $code）。トークンの権限（Contents: Read and write）を確かめる"
+[ "$code" = 201 ] || fail "Release を作れなかった（HTTP $code）。トークンの権限（Contents: Read and write）を確かめる。別のトークンを使うなら --ask-token を付ける"
 ID="$(field id)"
 echo "下書きを作った（id $ID）"
 
