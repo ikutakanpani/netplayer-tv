@@ -58,6 +58,7 @@ import io.github.ikutakanpani.netplayer.ts.BroadcastH262Reader
 import io.github.ikutakanpani.netplayer.ts.HdmvDtsReader
 import io.github.ikutakanpani.netplayer.ts.HdmvLpcmReader
 import io.github.ikutakanpani.netplayer.ts.HdmvTrueHdCoreReader
+import io.github.ikutakanpani.netplayer.ts.TsOpusReader
 import java.util.Locale
 import kotlin.math.abs
 
@@ -153,12 +154,15 @@ class PlayerController(
         }
 
     /**
-     * いまの出力先が、PCM を 2ch までしか受けないか（そのときだけ、5.1ch・7.1ch をアプリの中で 2ch に混ぜる）。
+     * 5.1ch・7.1ch の PCM が、2ch に落とされて出ていくか（そのときだけ、アプリの中で 2ch に混ぜる。仕様書 7.5 節）。
      *
-     * - 端末が 5.1ch の PCM をミキサーを通さずに出せるなら、受ける機器がつながっている。混ぜない
-     * - HDMI の出力があれば、その申告で決める。6ch 以上を申告しているか、申告が空（決まっていない）なら、混ぜない
-     *   （HDMI のほかの出力（内部のスピーカー用など）は、申告が空のことが多いので見ない。実機で確認）
-     * - HDMI の出力がなければ（テレビの内蔵スピーカー、Bluetooth など）、2ch とみなして混ぜる
+     * 端末に「5.1ch の PCM を、ミキサーを通さずに出せるか」を聞いて決める。出せるなら、受ける機器へ 5.1ch のまま
+     * 届くので混ぜない。出せないなら、端末のミキサー（確認した機種では 2ch 固定）が 2ch に落とすので、その前に
+     * アプリの中で混ぜる（端末にまかせると、混ぜたあと全体が半分に下がる）。
+     *
+     * 受ける機器の申告（HDMI の出力のチャンネル数）では決めない。確認した機種で、機器が 8ch までの PCM を受けると
+     * 申告していても、端末は 5.1ch を直接は出せず、ミキサーで 2ch に落としていた（版 1.12。実機で確認）。
+     * 申告は、記録に出すだけ。
      */
     private fun outputIsStereoOnly(): Boolean {
         val surround = android.media.AudioFormat.Builder()
@@ -170,11 +174,13 @@ class PlayerController(
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
             .build()
-        if (Build.VERSION.SDK_INT >= 29 && AudioTrack.isDirectPlaybackSupported(surround, media)) return false
-        val hdmi = activity.getSystemService(AudioManager::class.java)
+        val direct = Build.VERSION.SDK_INT >= 29 && AudioTrack.isDirectPlaybackSupported(surround, media)
+        val declared = activity.getSystemService(AudioManager::class.java)
             .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter { it.type in HDMI_DEVICE_TYPES }
-        return hdmi.none { d -> d.channelCounts.isEmpty() || d.channelCounts.any { it > 2 } }
+            .flatMap { it.channelCounts.toList() }
+        android.util.Log.i("NetPlayer", "output: direct 5.1 PCM=$direct, hdmi declares channels=$declared")
+        return !direct
     }
 
     fun playPause() {
@@ -340,8 +346,9 @@ class PlayerController(
             .build()
 
         val trackSelector = DefaultTrackSelector(activity)
-        // アプリが自分で鳴らせる形式を、この並びの順で先に選ぶ（仕様書 4.4 節）: AAC、DTS 系（同梱の FFmpeg）、
-        // PCM（BD の LPCM。デコーダが要らない）。どれもないときだけ、再生できるほかの形式（Dolby など。端末まかせ）。
+        // アプリが自分で鳴らせる形式を、この並びの順で先に選ぶ（仕様書 4.4 節）: AAC、DTS 系と TrueHD（同梱の FFmpeg）、
+        // PCM（BD の LPCM。デコーダが要らない）、MPEG 音声の Layer 2（同梱の FFmpeg）。どれもないときだけ、再生できる
+        // ほかの形式（AC-3 など。端末まかせ）。
         // 同じ形式が何本もあるときは、チャンネル数の多いもの、その次にファイルに書かれた順で先のものになる
         trackSelector.setParameters(
             trackSelector.buildUponParameters().setPreferredAudioMimeTypes(
@@ -349,7 +356,9 @@ class PlayerController(
                 MimeTypes.AUDIO_DTS_HD,
                 MimeTypes.AUDIO_DTS,
                 MimeTypes.AUDIO_DTS_EXPRESS,
+                MimeTypes.AUDIO_TRUEHD,
                 MimeTypes.AUDIO_RAW,
+                MimeTypes.AUDIO_MPEG_L2,
             )
         )
 
@@ -412,6 +421,11 @@ class PlayerController(
                         0x90, 0x91, 0x92 -> return null
                     }
                 }
+                // Opus（PES のプライベートデータ + 登録記述子 "Opus"）。Media3 の既定は読まない。
+                // Media3 は、プライベートデータ（0x06）のストリームの種類を記述子から決め直してから、ここを呼ぶ。
+                // Opus の記述子は知らないので、種類は「不明」で届く。種類ではなく、記述子で見分ける
+                TsOpusReader.create(esInfo.descriptorBytes, esInfo.language, esInfo.roleFlags, MimeTypes.VIDEO_MP2T)
+                    ?.let { return PesReader(it) }
                 return when (streamType) {
                     // MPEG-2 の映像: フィールド 2 枚の絵を 1 つにまとめる読み手
                     0x02 -> PesReader(BroadcastH262Reader(MimeTypes.VIDEO_MP2T))
@@ -882,6 +896,8 @@ class PlayerController(
         // PCM（BD の LPCM など）は、端末のデコーダに頼らず、そのまま出力へ渡すので、ここに入れる
         private val GUARANTEED_AUDIO = setOf(
             MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS, MimeTypes.AUDIO_RAW,
+            // 同梱の FFmpeg で復号するもの（版 1.12）
+            MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_MPEG_L2,
         )
         // 正確な値（24000/1001 など）で持つ。丸めた値だと、表示モードとの比べ方がずれる
         private val MPEG2_FRAME_RATES = listOf(24000f / 1001, 24f, 25f, 30000f / 1001, 30f, 50f, 60000f / 1001, 60f)

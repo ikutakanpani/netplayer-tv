@@ -13,6 +13,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// 変更の記録: AndroidX Media3 1.11.2 の libraries/decoder_ffmpeg/src/main/jni/ffmpeg_jni.cc を写して直したもの。
+// 直した点:
+//  1. TrueHD（と MLP）のデコーダには、開く前に、入れ物から分かっているサンプリング周波数とチャンネル数
+//     （その数の既定の並び）を教える（createContext）。FFmpeg 6.0 の TrueHD のデコーダは、ステレオだけの
+//     TrueHD で、チャンネルの並びが空のままだと、どのフレームも復号できない（"Assignment of matrix channel 0
+//     to invalid output channel" → 以後は "channel count mismatch"）。FFmpeg の自分の読み手（libavformat）を
+//     通すときは、入れ物の値が先に入るので起きない。5.1ch・7.1ch では、デコーダが流れから並びを決め直す
+//     シークのとき（ffmpegReset。TrueHD はデコーダを作り直す）も、作り直す前の値を引き継いで教える
 #include <android/log.h>
 #include <jni.h>
 #include <stdlib.h>
@@ -198,6 +206,9 @@ jlong ffmpegReset(JNIEnv* env, jobject thiz, jlong jContext,
         (jboolean)(context->request_sample_fmt == OUTPUT_FORMAT_PCM_FLOAT);
     // Release and recreate the context if the codec is TrueHD.
     // TODO: Figure out why flushing doesn't work for this codec.
+    // 作り直す前の周波数とチャンネル数を、新しいデコーダにも教える（変更の記録 1）
+    int sampleRate = context->sample_rate;
+    int channelCount = context->ch_layout.nb_channels;
     releaseContext(context);
     const AVCodec* codec = avcodec_find_decoder(codecId);
     if (!codec) {
@@ -205,8 +216,7 @@ jlong ffmpegReset(JNIEnv* env, jobject thiz, jlong jContext,
       return 0L;
     }
     return (jlong)createContext(env, codec, extraData, outputFloat,
-                                /* rawSampleRate= */ -1,
-                                /* rawChannelCount= */ -1);
+                                sampleRate, channelCount);
   }
 
   avcodec_flush_buffers(context);
@@ -253,6 +263,12 @@ AVCodecContext* createContext(JNIEnv* env, const AVCodec* codec,
   }
   if (context->codec_id == AV_CODEC_ID_PCM_MULAW ||
       context->codec_id == AV_CODEC_ID_PCM_ALAW) {
+    context->sample_rate = rawSampleRate;
+    av_channel_layout_default(&context->ch_layout, rawChannelCount);
+  }
+  if ((context->codec_id == AV_CODEC_ID_TRUEHD ||
+       context->codec_id == AV_CODEC_ID_MLP) &&
+      rawSampleRate > 0 && rawChannelCount > 0) {
     context->sample_rate = rawSampleRate;
     av_channel_layout_default(&context->ch_layout, rawChannelCount);
   }

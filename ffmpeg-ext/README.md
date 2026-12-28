@@ -13,7 +13,7 @@ FFmpeg のソースは、ここには入っていない。下の手順で取得�
 | 場所 | 中身 | 上流（Media3 1.11.2）との関係 |
 |---|---|---|
 | `java/` の 4 ファイル | FFmpeg の音声デコーダを Media3 から使うための Java のソース | 写したまま。控えで、Gradle からは参照していない（ビルドに使うのは、各アプリの `app/src/main/java/androidx/media3/decoder/ffmpeg/` にある同じ中身の写し） |
-| `jni/ffmpeg_jni.cc` | JNI のソース | 写したまま |
+| `jni/ffmpeg_jni.cc` | JNI のソース | 写して直した（直した点はファイルの見出しの下。TrueHD のデコーダに、開く前に、周波数とチャンネル数を教える） |
 | `jni/CMakeLists.txt` | `libffmpegJNI.so` を作る CMake の定義。`jni/ffmpeg/android-libs/<ABI>/` の `.a` をリンクする | 写したまま |
 | `jni/build_ffmpeg.sh` | FFmpeg をビルドするスクリプト（ARM と x86 の 4 種類） | 写したまま。控え |
 | `jni/build_ffmpeg_arm.sh` | 同じスクリプトから x86 と x86_64 を外したもの。**実際に使うのはこちら** | 写して直した（直した点はファイルの見出しの下） |
@@ -53,13 +53,13 @@ rm ffmpeg.tar.gz
 要るもの: Android NDK 27.2.12479018、make、bash。ホストは Linux（x86_64）で確かめた。
 
 ```sh
-ffmpeg-ext/jni/build_ffmpeg_arm.sh <ffmpeg-ext の場所> <NDK の場所> linux-x86_64 28 dca
+ffmpeg-ext/jni/build_ffmpeg_arm.sh <ffmpeg-ext の場所> <NDK の場所> linux-x86_64 28 dca mp3 truehd
 ```
 
 例（リポジトリの最上位で）:
 
 ```sh
-ffmpeg-ext/jni/build_ffmpeg_arm.sh "$PWD/ffmpeg-ext" "$ANDROID_HOME/ndk/27.2.12479018" linux-x86_64 28 dca
+ffmpeg-ext/jni/build_ffmpeg_arm.sh "$PWD/ffmpeg-ext" "$ANDROID_HOME/ndk/27.2.12479018" linux-x86_64 28 dca mp3 truehd
 ```
 
 | 引数 | 意味 |
@@ -68,10 +68,10 @@ ffmpeg-ext/jni/build_ffmpeg_arm.sh "$PWD/ffmpeg-ext" "$ANDROID_HOME/ndk/27.2.124
 | 2 | NDK の場所 |
 | 3 | ホストの種類（NDK の `toolchains/llvm/prebuilt/` の下のフォルダの名前） |
 | 4 | Android の API レベル。アプリの minSdk と同じ 28 |
-| 5 以降 | 有効にする FFmpeg のデコーダ。`dca`（DTS）だけ |
+| 5 以降 | 有効にする FFmpeg のデコーダ。`dca`（DTS）、`mp3`（MPEG 音声の Layer 1〜3。Layer 2 もこのデコーダが復号する）、`truehd`（Dolby TrueHD） |
 
 - できるもの: `jni/ffmpeg/android-libs/armeabi-v7a/` と `jni/ffmpeg/android-libs/arm64-v8a/` の `libavcodec.a`、`libavutil.a`、`libswresample.a`。
-- configure の引数は、スクリプトの `COMMON_OPTIONS` と ABI ごとの指定、それに `--enable-decoder=dca`。`--disable-everything` のうえで dca だけを有効にする。
+- configure の引数は、スクリプトの `COMMON_OPTIONS` と ABI ごとの指定、それに `--enable-decoder=dca --enable-decoder=mp3 --enable-decoder=truehd`。`--disable-everything` のうえで、この 3 つだけを有効にする。
 - このあと、アプリのビルド（Gradle）が CMake 3.22.1 で `ffmpeg_jni.cc` と上の `.a` をリンクし、`libffmpegJNI.so` を作る。FFmpeg を先に作っておかないと、アプリのビルドは通らない。
 
 FFmpeg を別の版や手を入れたものに差し替えるときは、`jni/ffmpeg/` の中身を替えて、同じ手順で作り直す。

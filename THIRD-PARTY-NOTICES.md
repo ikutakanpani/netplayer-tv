@@ -25,7 +25,7 @@
 
 ## 1. リポジトリにソースが入っているもの
 
-### 1.1 AndroidX Media3 の decoder_ffmpeg（写したまま）
+### 1.1 AndroidX Media3 の decoder_ffmpeg（写したもの。JNI の 1 ファイルだけ直した）
 
 | 項目 | 内容 |
 |---|---|
@@ -34,14 +34,14 @@
 | ライセンス | Apache License 2.0 |
 | 著作権表示 | Copyright (C) 2016 / 2019 / 2021 The Android Open Source Project（各ファイルの見出し） |
 | 入手先 | https://github.com/androidx/media/tree/1.11.2/libraries/decoder_ffmpeg |
-| 使い方 | 写したまま。上流のタグ 1.11.2 の同じファイルと、バイト単位で一致する |
+| 使い方 | `jni/ffmpeg_jni.cc` だけ、写して直した（直した点は、ファイルの見出しの下の「変更の記録」: TrueHD のデコーダに、開く前に、周波数とチャンネル数を教える）。ほかは写したままで、上流のタグ 1.11.2 の同じファイルと、バイト単位で一致する |
 
 | リポジトリの中の場所 | 上流での場所（`libraries/decoder_ffmpeg/src/main/` の下） |
 |---|---|
 | `ffmpeg-ext/java/` の `FfmpegAudioDecoder.java`、`FfmpegAudioRenderer.java`、`FfmpegDecoderException.java`、`FfmpegLibrary.java` | `java/androidx/media3/decoder/ffmpeg/` |
 | `netplayer/app/src/main/java/androidx/media3/decoder/ffmpeg/` の同じ 4 ファイル | 同上 |
 | `probe/app/src/main/java/androidx/media3/decoder/ffmpeg/` の同じ 4 ファイル | 同上 |
-| `ffmpeg-ext/jni/ffmpeg_jni.cc` | `jni/ffmpeg_jni.cc` |
+| `ffmpeg-ext/jni/ffmpeg_jni.cc` | `jni/ffmpeg_jni.cc`（写して直した） |
 | `ffmpeg-ext/jni/CMakeLists.txt` | `jni/CMakeLists.txt` |
 | `ffmpeg-ext/jni/build_ffmpeg.sh` | `jni/build_ffmpeg.sh` |
 
@@ -161,11 +161,11 @@ LGPL の部品は 2 つ。どちらも手を入れていない。ライセンス
 | ライセンス | GNU LGPL 2.1 以降（この構成でビルドしたとき。`--enable-gpl`、`--enable-nonfree`、`--enable-version3` は使わない） |
 | 著作権表示 | Copyright (c) the FFmpeg developers（それぞれのソースの見出しにある） |
 | 入手先 | https://ffmpeg.org/ 、ソースは https://github.com/FFmpeg/FFmpeg/commit/573f2b81ebd97da81def2ba762e81b0328547004 |
-| 使い方 | ビルドして静的に取り込み。ライブラリは libavcodec・libavutil・libswresample、有効にするデコーダは dca（DTS）だけ。Media3 の `ffmpeg_jni.cc` と一緒に `libffmpegJNI.so` にリンクする |
+| 使い方 | ビルドして静的に取り込み。ライブラリは libavcodec・libavutil・libswresample、有効にするデコーダは dca（DTS）、mp3（MPEG 音声の Layer 1〜3）、truehd（Dolby TrueHD）の 3 つ。Media3 の `ffmpeg_jni.cc`（1.1 節。1 か所直したもの）と一緒に `libffmpegJNI.so` にリンクする |
 | 変更 | していない。使ったソースは、上のコミットの中身と全ファイルが一致する |
 | 場所 | リポジトリには入っていない（ソースも、ビルドした物も）。取得して `ffmpeg-ext/jni/ffmpeg/` に置く（`.gitignore` で外してある）。ビルド済みの APK を置く Release には、その APK に使ったソース一式（`ffmpeg-573f2b8-source.tar.gz`）を添える |
 
-- 取得とビルドの手順は [ffmpeg-ext/README.md](ffmpeg-ext/README.md)。configure の引数は `ffmpeg-ext/jni/build_ffmpeg_arm.sh` に書いてあるものと、`--enable-decoder=dca`。
+- 取得とビルドの手順は [ffmpeg-ext/README.md](ffmpeg-ext/README.md)。configure の引数は `ffmpeg-ext/jni/build_ffmpeg_arm.sh` に書いてあるものと、`--enable-decoder=dca --enable-decoder=mp3 --enable-decoder=truehd`。
 - 静的にリンクしているが、リンクする側のソース（`ffmpeg-ext/jni/ffmpeg_jni.cc`、`CMakeLists.txt`）、FFmpeg のビルドのスクリプト、アプリ全体のソースと Gradle のビルドがこのリポジトリにある。FFmpeg を別の版や手を入れたものに差し替えて、`libffmpegJNI.so` とアプリを作り直せる。
 
 ### 3.2 codelibs/jcifs（依存として取り込み）

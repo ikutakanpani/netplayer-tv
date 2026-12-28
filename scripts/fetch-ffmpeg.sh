@@ -14,7 +14,7 @@ FFMPEG_URL=https://github.com/FFmpeg/FFmpeg.git
 FFMPEG_COMMIT=573f2b81ebd97da81def2ba762e81b0328547004
 NDK_VERSION=27.2.12479018
 ANDROID_API=28      # アプリの minSdk と同じ
-DECODERS=(dca)      # 有効にする FFmpeg のデコーダ（DTS だけ）
+DECODERS=(dca mp3 truehd)      # 有効にする FFmpeg のデコーダ（DTS、MPEG 音声の Layer 1〜3、Dolby TrueHD）
 
 die() { echo "fetch-ffmpeg: $*" >&2; exit 1; }
 warn() { echo "fetch-ffmpeg: 注意: $*" >&2; }

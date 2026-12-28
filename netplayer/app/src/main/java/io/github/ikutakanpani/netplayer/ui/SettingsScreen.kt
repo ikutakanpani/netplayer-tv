@@ -347,7 +347,7 @@ private val LIBRARIES = listOf(
         "GNU LGPL 2.1 以降",
         "https://ffmpeg.org/",
         copyright = "Copyright (c) the FFmpeg developers",
-        note = "DTS の音声のデコードに使っています（音声のデコーダだけを、LGPL の構成でビルドしたもの）。ソースは変更していません。" +
+        note = "DTS、MPEG 音声（MP2）、Dolby TrueHD の音声のデコードに使っています（音声のデコーダだけを、LGPL の構成でビルドしたもの）。ソースは変更していません。" +
             "ソースの入手とビルドの手順は、$REPOSITORY_URL の README と ffmpeg-ext/README.md にあります。",
         text = LicenseText.LGPL_2_1,
     ),
@@ -381,7 +381,7 @@ private val LIBRARIES = listOf(
         "https://github.com/androidx/media",
         copyright = "Copyright (C) The Android Open Source Project",
         note = "TS の読み取りの一部（MPEG-2 映像、AAC、DTS）は、Media3 のソースを写して直したものです。" +
-            "FFmpeg の音声デコーダの組み込みにも、Media3 のソースを含みます。",
+            "FFmpeg の音声デコーダの組み込みにも、Media3 のソースを含みます（1 か所を直しています）。",
         text = LicenseText.APACHE_2_0,
     ),
     LibraryNotice(
