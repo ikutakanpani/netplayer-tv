@@ -29,6 +29,7 @@ import androidx.media3.common.util.TimestampAdjuster
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import io.github.ikutakanpani.netplayer.audio.FlacStreamInfoFix
 import io.github.ikutakanpani.netplayer.audio.LoudnessAudioProcessor
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DataSource
@@ -322,7 +323,10 @@ class PlayerController(
             // 端末のデコーダが先。なければ同梱の FFmpeg（DTS）
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
-        val extractors: ExtractorsFactory = if (isTs) tsExtractors() else DefaultExtractorsFactory()
+        // TS のほか（MP4、MKV）は Media3 の標準の読み手。FLAC の見出しの「全体のサンプル数」だけ、0 に書き換える
+        // （つないで作った MKV で、端末のデコーダが途中で復号をやめるのを防ぐ。audio/FlacStreamInfoFix）
+        val extractors: ExtractorsFactory =
+            if (isTs) tsExtractors() else FlacStreamInfoFix.wrap(DefaultExtractorsFactory())
 
         // Media3 の既定（最大 約 144MB）は 32 ビットの端末には大きい。実機では 48MB で足りた
         val loadControl = DefaultLoadControl.Builder()
@@ -792,6 +796,9 @@ class PlayerController(
         // 2 つ目は、BD の形式の TS で見出しが読めなかった LPCM（読み手が出す、非対応の形式）
         MimeTypes.AUDIO_RAW, HdmvLpcmReader.MIME_UNSUPPORTED -> "LPCM"
         MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L2 -> "MPEG Audio"
+        MimeTypes.AUDIO_FLAC -> "FLAC"
+        MimeTypes.AUDIO_OPUS -> "Opus"
+        MimeTypes.AUDIO_VORBIS -> "Vorbis"
         null -> "不明"
         else -> mime.substringAfter('/')
     }
@@ -832,6 +839,8 @@ class PlayerController(
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
             "サーバに届きません"
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "ファイルがありません"
+        // Media3 が「再生中なのに位置が 10 秒進まない」と判定して止めた（デコーダが出力をやめた、など）
+        PlaybackException.ERROR_CODE_TIMEOUT -> "再生が進まなくなったため、止めました"
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
             "このファイルの形式は読めません"
