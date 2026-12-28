@@ -30,6 +30,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.ikutakanpani.netplayer.audio.FlacStreamInfoFix
+import io.github.ikutakanpani.netplayer.mkv.LenientMatroskaExtractor
 import io.github.ikutakanpani.netplayer.audio.LoudnessAudioProcessor
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DataSource
@@ -317,6 +318,7 @@ class PlayerController(
                 .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                 .setAudioProcessors(arrayOf<AudioProcessor>(loudness))
                 .build()
+
         }
             .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(false)
@@ -325,8 +327,10 @@ class PlayerController(
 
         // TS のほか（MP4、MKV）は Media3 の標準の読み手。FLAC の見出しの「全体のサンプル数」だけ、0 に書き換える
         // （つないで作った MKV で、端末のデコーダが途中で復号をやめるのを防ぐ。audio/FlacStreamInfoFix）
+        // MKV は、読めない形で圧縮されたトラック（zlib の字幕など）だけを読み飛ばす（mkv/LenientMatroskaExtractor）
         val extractors: ExtractorsFactory =
-            if (isTs) tsExtractors() else FlacStreamInfoFix.wrap(DefaultExtractorsFactory())
+            if (isTs) tsExtractors()
+            else FlacStreamInfoFix.wrap(LenientMatroskaExtractor.wrap(DefaultExtractorsFactory()))
 
         // Media3 の既定（最大 約 144MB）は 32 ビットの端末には大きい。実機では 48MB で足りた
         val loadControl = DefaultLoadControl.Builder()
@@ -739,6 +743,14 @@ class PlayerController(
     private fun exceedsCapabilities(group: Tracks.Group, index: Int): Boolean =
         group.getTrackSupport(index) == C.FORMAT_EXCEEDS_CAPABILITIES
 
+    /** 選ばれている映像のトラックが、デコーダの申告（プロファイル、レベル、大きさ）を超えているか。 */
+    private fun videoExceedsCapabilities(): Boolean {
+        val groups = player?.currentTracks?.groups ?: return false
+        return groups.any { g ->
+            g.type == C.TRACK_TYPE_VIDEO && (0 until g.length).any { g.isTrackSelected(it) && exceedsCapabilities(g, it) }
+        }
+    }
+
     private fun audioLabel(f: Format, supported: Boolean, exceeds: Boolean = false): String {
         val name = codecName(f.sampleMimeType)
         val channels = when (f.channelCount) {
@@ -834,7 +846,12 @@ class PlayerController(
             "この機種は、この映像（${codecName(videoFormat?.sampleMimeType)}）のハードウェアデコードに対応していません"
         PlaybackException.ERROR_CODE_DECODING_FAILED,
         PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->
-            "デコーダが異常を返したため、再生を止めました"
+            // 端末のデコーダの申告を超える映像（HEVC の 4:4:4 など）は、デコーダが途中で異常を返す。理由が分かるように言い分ける
+            if (videoExceedsCapabilities()) {
+                "この映像の形式（${codecName(videoFormat?.sampleMimeType)}）は、この機種のデコーダの対応の範囲を超えています"
+            } else {
+                "デコーダが異常を返したため、再生を止めました"
+            }
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
             "サーバに届きません"
