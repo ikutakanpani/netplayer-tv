@@ -5,6 +5,7 @@ import android.util.Log
 import io.github.ikutakanpani.netplayer.AuthMode
 import io.github.ikutakanpani.netplayer.Server
 import io.github.ikutakanpani.netplayer.ServerType
+import io.github.ikutakanpani.netplayer.withHostSplit
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -187,6 +188,8 @@ class ServerStore(context: Context) {
                 sortByDate = json.optBoolean("sortByDate", defaults.sortByDate),
                 lastPath = json.optString("lastPath", defaults.lastPath),
             )
+                // 前の版で、ホストの欄にアドレスの全体を入れて保存した登録は、読むときに分け直す（保存し直すまでは、ファイルは元のまま）
+                .withHostSplit()
             val sealedPassword = if (json.has(KEY_PASSWORD)) json.getString(KEY_PASSWORD) else null
             return Record(server, sealedPassword)
         }

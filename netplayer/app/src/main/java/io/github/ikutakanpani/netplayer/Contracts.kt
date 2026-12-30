@@ -49,6 +49,47 @@ data class Server(
     val lastPath: String = "",
 )
 
+/**
+ * ホストの欄に、アドレスの全体（"https://host:8443/remote.php/dav/…"、"host/共有/フォルダ" など）が入っていたら、
+ * 方式・ホスト・ポート・共有パスへ分ける（仕様書 8.1 節）。ホストだけが入っているときは、何も変えない。
+ *
+ * - 先頭の "https://"・"http://" は、WebDAV の方式に移す。"smb://"・"//"・"\\\\" は落とす
+ * - 最初の "/"（SMB では "\\" も）より後ろは、共有パスの前に足す（SMB は、はじめの 1 つが共有の名前）
+ * - ホストの後ろの ":数字" は、ポートに移す（IPv6 のアドレスは、そのまま）
+ */
+fun Server.withHostSplit(): Server {
+    var text = host.trim()
+    var secure = https
+    val lower = text.lowercase(java.util.Locale.ROOT)
+    when {
+        lower.startsWith("https://") -> { text = text.substring(8); if (type == ServerType.WEBDAV) secure = true }
+        lower.startsWith("http://") -> { text = text.substring(7); if (type == ServerType.WEBDAV) secure = false }
+        lower.startsWith("smb://") -> text = text.substring(6)
+    }
+    if (type == ServerType.SMB) text = text.replace('\\', '/')
+    text = text.trimStart('/')
+    val slash = text.indexOf('/')
+    var hostOnly = (if (slash < 0) text else text.substring(0, slash)).trim()
+    val extra = (if (slash < 0) "" else text.substring(slash + 1)).split('/').filter { it.isNotBlank() }
+    var newPort = port
+    val colon = hostOnly.lastIndexOf(':')
+    if (colon > 0 && hostOnly.indexOf(':') == colon) {
+        hostOnly.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 }?.let {
+            newPort = it
+            hostOnly = hostOnly.substring(0, colon)
+        }
+    }
+    if (hostOnly == host && extra.isEmpty() && newPort == port && secure == https) return this
+    val moved = copy(host = hostOnly, port = newPort, https = secure)
+    if (extra.isEmpty()) return moved
+    return if (type == ServerType.SMB) {
+        val all = extra + listOf(share, basePath).flatMap { it.split('/') }.filter { it.isNotBlank() }
+        moved.copy(share = all.first(), basePath = all.drop(1).joinToString("/"))
+    } else {
+        moved.copy(basePath = (extra + basePath.split('/').filter { it.isNotBlank() }).joinToString("/"))
+    }
+}
+
 // ---------- ファイルの口（仕様書 6 章、8 章） ----------
 
 data class Entry(

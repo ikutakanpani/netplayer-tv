@@ -41,6 +41,7 @@ import io.github.ikutakanpani.netplayer.Entry
 import io.github.ikutakanpani.netplayer.FileSource
 import io.github.ikutakanpani.netplayer.Server
 import io.github.ikutakanpani.netplayer.ServerType
+import io.github.ikutakanpani.netplayer.withHostSplit
 import io.github.ikutakanpani.netplayer.source.FileSources
 import java.io.IOException
 import kotlin.concurrent.thread
@@ -532,7 +533,8 @@ fun ServerEditScreen(app: AppServices, server: Server?, onDone: () -> Unit) {
             title = "ホスト",
             initial = draft.host,
             latin = true,
-            onCommit = { change(draft.copy(host = it)) },
+            // アドレスの全体が入ったら、方式・ポート・共有パスへ分ける
+            onCommit = { change(draft.copy(host = it).withHostSplit()) },
             onDismiss = { editing = null },
         )
 
@@ -817,7 +819,9 @@ private fun defaultPort(server: Server): Int = when {
  * 入力をそろえる（前後の空白や区切りを落とす。その種類で使わない項目を既定に戻す）。
  * 接続先が変わったら、前の接続先で覚えた「最後に開いていたフォルダ」は使えないので消す。
  */
-private fun normalized(draft: Server, initial: Server): Server {
+private fun normalized(entered: Server, initial: Server): Server {
+    // 前の版で、ホストの欄にアドレスの全体を入れて保存した登録は、ここで分け直す
+    val draft = entered.withHostSplit()
     val smb = draft.type == ServerType.SMB
     val host = draft.host.trim().trim('/', '\\')
     // 共有が空で、はじめのフォルダだけがある登録（前の版で作れた）は、画面には「共有/フォルダ」と見えているので、そのとおりに分け直す

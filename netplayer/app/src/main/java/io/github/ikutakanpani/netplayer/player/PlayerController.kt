@@ -34,7 +34,9 @@ import io.github.ikutakanpani.netplayer.mkv.LenientMatroskaExtractor
 import io.github.ikutakanpani.netplayer.audio.LoudnessAudioProcessor
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -128,8 +130,10 @@ class PlayerController(
         // 分かったパケット長は、このファイル用の入れ物（facts）に書かせる
         val facts = TsFacts()
         this.tsFacts = facts
+        // 入力が開くのを待っている間は、準備の見張り（watchdog）を止める（transferWatch）
+        val watched = DataSource.Factory { factory.createDataSource().also { it.addTransferListener(transferWatch) } }
         this.sourceFactory =
-            if (isTs) TsPacketDataSource.Factory(factory) { facts.packetSize = it.size } else factory
+            if (isTs) TsPacketDataSource.Factory(watched) { facts.packetSize = it.size } else watched
         this.searchMultiplier = FIRST_SEARCH_MULTIPLIER
         // 前のファイルの形式とデコーダの名前を残さない。この部品は再生の画面 1 回分で使い回すので、残すと、
         // 音声や映像のトラックがないファイルへ移ったときに、前のファイルのものが再生の情報と診断に出続け、
@@ -463,6 +467,29 @@ class PlayerController(
             publish()
             main.postDelayed(this, TICK_MS)
         }
+    }
+
+    /**
+     * 入力の開き方を見て、準備の見張りの時計を動かす（仕様書 7.1 節）。サーバへ要求を出して応答を待っている間は、時計を
+     * 止める。応答が来たら、そこから数え直す。応答の遅いサーバ（要求 1 回に十数秒）では、MKV の準備に要求が 3 回要り、
+     * 止めないと、ファイルに問題がなくても見張りが切れる（実機で確認）。応答が来ないときの時間切れは、入力の部品が出す。
+     * 呼ばれるのは Media3 の読み込みのスレッド。
+     */
+    private val transferWatch = object : TransferListener {
+        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+            main.post { main.removeCallbacks(watchdog) }
+        }
+
+        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+            main.post {
+                main.removeCallbacks(watchdog)
+                if (player != null && !everReady && error == null) main.postDelayed(watchdog, PREPARE_TIMEOUT_MS)
+            }
+        }
+
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) = Unit
+
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
     }
 
     /** 準備が終わらないファイルを、待ち続けないための見張り。 */

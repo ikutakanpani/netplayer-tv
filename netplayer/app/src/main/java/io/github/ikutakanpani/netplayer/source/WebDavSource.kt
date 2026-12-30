@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.net.Uri
 import android.util.Log
 import android.util.Xml
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
@@ -122,6 +123,14 @@ class WebDavSource(private val server: Server, password: String?) : FileSource {
         .addInterceptor(RedirectPolicy())
         .build()
 
+    /**
+     * 一覧（PROPFIND）用。応答を長く待つ。数千件のフォルダや、外部のストレージをつないだ Nextcloud では、サーバが一覧を
+     * 作るのに 15 秒以上かかることがある（実機で確認）。接続の束は client と共有する。
+     */
+    private val listClient: OkHttpClient = client.newBuilder()
+        .readTimeout(LIST_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
     override fun list(path: String): List<Entry> = guarded {
         val url = urlOf(path)
         val started = SystemClock.elapsedRealtime()
@@ -203,7 +212,15 @@ class WebDavSource(private val server: Server, password: String?) : FileSource {
         override fun addTransferListener(transferListener: TransferListener) = upstream.addTransferListener(transferListener)
 
         override fun open(dataSpec: DataSpec): Long {
-            checkRange(dataSpec)
+            // 先頭から全部を読む最初の要求には、「先頭から最後まで」の範囲の指定を付ける。206 が返れば、サーバが Range に
+            // 対応していると分かり、確かめるための別の要求（checkRange）を送らずに済む（応答の遅いサーバでは、要求 1 回が
+            // 十数秒かかる。実機で確認）。200 が返ったときは、まだ分からないので、先頭以外を読む最初の要求の前に確かめる
+            if (rangeSupported == null && dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                val length = upstream.open(dataSpec.withAdditionalHeaders(mapOf("Range" to "bytes=0-")))
+                if ((upstream as? HttpDataSource)?.responseCode == 206) rangeSupported = true
+                return length
+            }
+            if (dataSpec.position != 0L || rangeSupported == false) checkRange(dataSpec)
             return upstream.open(dataSpec)
         }
 
@@ -297,7 +314,7 @@ class WebDavSource(private val server: Server, password: String?) : FileSource {
             .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML))
             .header("Depth", depth.toString())
         authHeader?.let { builder.header("Authorization", it) }
-        return client.newCall(builder.build()).execute()
+        return listClient.newCall(builder.build()).execute()
     }
 
     /** 一覧の応答は 207（Multi-Status）。ほかは、理由ごとの文言に分ける（仕様書 7.9 節）。 */
@@ -496,6 +513,7 @@ class WebDavSource(private val server: Server, password: String?) : FileSource {
         const val TAG = "WebDavSource"
         const val CONNECT_TIMEOUT_SECONDS = 10L
         const val READ_TIMEOUT_SECONDS = 20L
+        const val LIST_READ_TIMEOUT_SECONDS = 60L
         const val MAX_REDIRECTS = 5
 
         val XML = "application/xml; charset=utf-8".toMediaType()
