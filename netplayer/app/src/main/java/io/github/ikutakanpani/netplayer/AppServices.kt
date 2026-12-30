@@ -3,10 +3,16 @@ package io.github.ikutakanpani.netplayer
 import android.content.Context
 import android.util.Log
 import io.github.ikutakanpani.netplayer.source.FileSources
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import io.github.ikutakanpani.netplayer.store.BoostStore
+import io.github.ikutakanpani.netplayer.store.ListingCache
 import io.github.ikutakanpani.netplayer.store.ResumeStore
 import io.github.ikutakanpani.netplayer.store.ServerStore
 import io.github.ikutakanpani.netplayer.store.SettingsStore
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -21,6 +27,22 @@ class AppServices(val context: Context) {
     val resume = ResumeStore(context)
     val settings = SettingsStore(context)
     val boost = BoostStore(context)
+
+    /** フォルダの一覧の控え（仕様書 9.3 節）。 */
+    internal val listings = ListingCache(context)
+
+    /**
+     * 連続再生の「次のファイル」の先読みを置く所（仕様書 7.8 節）。アプリのキャッシュの置き場に、決まった大きさまで持つ
+     * （古いものから消える）。同じ置き場を 2 つ開けないので、アプリで 1 つだけ作る。作るのは、はじめて使うとき
+     * （画面でないスレッド）。
+     */
+    internal val mediaCache: Cache by lazy {
+        SimpleCache(
+            File(context.cacheDir, "preload"),
+            LeastRecentlyUsedCacheEvictor(PRELOAD_CACHE_BYTES),
+            StandaloneDatabaseProvider(context),
+        )
+    }
 
     /** 作った FileSource と、作ったときの登録（つなぎ方が変わったかを見分けるため）。 */
     private class Held(val server: Server, val source: FileSource)
@@ -151,6 +173,9 @@ class AppServices(val context: Context) {
 
     companion object {
         private const val TAG = "NetPlayer.app"
+
+        /** 先読みの置き場の大きさの上限。次のファイル 1 本分（最大 約 24MB と、開くときに読む先頭・末尾）が、数本入る。 */
+        private const val PRELOAD_CACHE_BYTES = 96L * 1024 * 1024
 
         @Volatile
         private var instance: AppServices? = null

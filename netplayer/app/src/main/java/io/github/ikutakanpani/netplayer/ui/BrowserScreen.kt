@@ -87,6 +87,8 @@ private class BrowserNav(
     val backFocus: String? = null,
     /** 親フォルダへ戻ろうとしている（back は、いままでいた子の一覧）。 */
     val up: Boolean = false,
+    /** 一覧の控えを使わずに、サーバから取り直す（やり直しのとき）。 */
+    val force: Boolean = false,
 )
 
 private sealed interface BrowserView {
@@ -147,19 +149,55 @@ fun BrowserScreen(
         val target = nav
         val startedWith = current
         try {
-            val listing = target.ready ?: run {
+            /** 一覧を並べ替えて出す。 */
+            suspend fun show(listing: FolderListing, focus: String?) {
+                // 数千件の並べ替えは、画面のスレッドでは行わない
+                val byDate = current.sortByDate
+                val sorted = withContext(Dispatchers.Default) { sortEntries(listing.entries, byDate) }
+                marks = withContext(Dispatchers.IO) { app.resume.marks(server.id) }
+                app.lastListing = listing
+                position = 0
+                view = BrowserView.Shown(listing, sorted, byDate, focus)
+                // 次にこのサーバを開いたとき、ここから始める
+                if (current.lastPath != listing.path) updateServer(current.copy(lastPath = listing.path))
+            }
+
+            // 前に取った一覧の控えがあれば、まずそれを出す（応答の遅いサーバで、開くたびに待たない。仕様書 9.3 節）。
+            // 開くフォルダが決まっているときだけ（再生から戻ったときは、出していた一覧の控え ready を使う）
+            val cachedPath = target.path ?: if (target.focus == null) startedWith.lastPath else null
+            val cached = if (target.ready == null && !target.force && cachedPath != null) {
+                withContext(Dispatchers.IO) { app.listings.get(server.id, cachedPath, app.settings.showHidden) }
+            } else {
+                null
+            }
+            val listing = target.ready ?: cached ?: run {
                 view = BrowserView.Loading
                 withContext(Dispatchers.IO) { load(app, startedWith, target) }
             }
-            // 数千件の並べ替えは、画面のスレッドでは行わない
-            val byDate = current.sortByDate
-            val sorted = withContext(Dispatchers.Default) { sortEntries(listing.entries, byDate) }
-            marks = withContext(Dispatchers.IO) { app.resume.marks(server.id) }
-            app.lastListing = listing
-            position = 0
-            view = BrowserView.Shown(listing, sorted, byDate, target.focus)
-            // 次にこのサーバを開いたとき、ここから始める
-            if (current.lastPath != listing.path) updateServer(current.copy(lastPath = listing.path))
+            show(listing, target.focus)
+            if (cached != null) {
+                // 控えを出したあと、裏で取り直す。変わっていたら差し替える（フォーカスは、いまの行に残す）
+                val fresh = try {
+                    withContext(Dispatchers.IO) { load(app, startedWith, BrowserNav(path = cached.path, focus = null)) }
+                } catch (e: ListLoadFailure) {
+                    val gone = (e.cause as? SourceException)?.kind.let {
+                        it == SourceException.Kind.NOT_FOUND || it == SourceException.Kind.DENIED
+                    }
+                    if (gone) {
+                        // フォルダがなくなっていた。控えを捨てて、最上位から始める
+                        withContext(Dispatchers.IO) { app.listings.remove(server.id, cached.path, app.settings.showHidden) }
+                        if (cached.path.isNotEmpty()) {
+                            nav = BrowserNav(path = "", focus = null, force = true)
+                            return@LaunchedEffect
+                        }
+                    }
+                    throw e
+                }
+                if (fresh.entries != cached.entries || fresh.hiddenOmitted != cached.hiddenOmitted) {
+                    val focused = (view as? BrowserView.Shown)?.sorted?.getOrNull(position)?.path
+                    show(fresh, focused)
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ListLoadFailure) {
@@ -172,9 +210,9 @@ fun BrowserScreen(
         // 切れた接続を使い回さないよう、捨てて作り直す
         app.closeSource(server.id)
         nav = if (fromTop) {
-            BrowserNav(path = "", focus = null)
+            BrowserNav(path = "", focus = null, force = true)
         } else {
-            BrowserNav(nav.path, nav.focus, back = nav.back, backFocus = nav.backFocus, up = nav.up)
+            BrowserNav(nav.path, nav.focus, back = nav.back, backFocus = nav.backFocus, up = nav.up, force = true)
         }
     }
 
@@ -314,7 +352,7 @@ private fun load(app: AppServices, server: Server, nav: BrowserNav): FolderListi
         // 隠しファイルの類は、設定「隠しファイルを表示する」がオフなら出さない（件数も、出すものだけで数える）。
         // 共有の一覧には当たらない（SmbSource は、共有には hidden を付けない。隠し共有は SmbSource が外している）
         val filtered = filterEntries(raw, showHidden = app.settings.showHidden)
-        return FolderListing(
+        val listing = FolderListing(
             serverId = server.id,
             path = path,
             display = source.displayPath(path),
@@ -322,6 +360,9 @@ private fun load(app: AppServices, server: Server, nav: BrowserNav): FolderListi
             entries = filtered.entries,
             hiddenOmitted = filtered.hiddenOmitted,
         )
+        // 次に開くときのために、控えておく（この取得の結果を待つ画面が、もうなくなっていても控える）
+        app.listings.put(listing, app.settings.showHidden)
+        return listing
     } catch (e: Exception) {
         // 理由ごとの文言にして画面に出す（握りつぶさない）。FileSource の取り決めの外の例外も、ここで受けて見せる
         throw ListLoadFailure(atTop, e)

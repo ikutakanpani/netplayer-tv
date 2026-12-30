@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.SurfaceView
@@ -37,9 +38,15 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.BaseRenderer
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -91,6 +98,13 @@ class PlayerController(
     private val loudness = LoudnessAudioProcessor { outputIsStereoOnly() }
 
     private var uri: Uri? = null
+    private var cacheKey: String? = null
+
+    /** 先読みの置き場（AppServices.mediaCache）。なければ、先読みも、置き場からの読み取りもしない。 */
+    var cache: Cache? = null
+
+    /** 次のファイルを先読みしているプレーヤー（音も絵も出さない）。 */
+    private var preloader: ExoPlayer? = null
     private var sourceFactory: DataSource.Factory? = null
     private var isTs = false
     private var tsFacts = TsFacts()
@@ -120,8 +134,11 @@ class PlayerController(
      * @param startMs 続きから再生する位置。先頭からなら 0
      * @param matchFrameRate 素材に合う表示モードがあれば切り替える（設定）
      */
-    fun open(uri: Uri, factory: DataSource.Factory, startMs: Long, matchFrameRate: Boolean) {
+    fun open(uri: Uri, factory: DataSource.Factory, startMs: Long, matchFrameRate: Boolean, cacheKey: String? = null) {
+        // 先読みは、ここで終わらせる（書きかけの分を置き場に確定させてから、同じファイルを開く）
+        cancelPreload()
         this.uri = uri
+        this.cacheKey = cacheKey
         this.startPositionMs = startMs
         this.matchFrameRate = matchFrameRate
         this.isTs = TS_EXTENSIONS.any { uri.toString().lowercase(Locale.ROOT).endsWith(it) }
@@ -132,8 +149,10 @@ class PlayerController(
         this.tsFacts = facts
         // 入力が開くのを待っている間は、準備の見張り（watchdog）を止める（transferWatch）
         val watched = DataSource.Factory { factory.createDataSource().also { it.addTransferListener(transferWatch) } }
+        // 先読みの置き場にある分は、そこから読む（置き場へは書かない。書くのは先読みだけ）。TS のパケットの詰め替えは、その外側
+        val cached = cache?.let { readThroughCache(it, watched) } ?: watched
         this.sourceFactory =
-            if (isTs) TsPacketDataSource.Factory(watched) { facts.packetSize = it.size } else watched
+            if (isTs) TsPacketDataSource.Factory(cached) { facts.packetSize = it.size } else cached
         this.searchMultiplier = FIRST_SEARCH_MULTIPLIER
         // 前のファイルの形式とデコーダの名前を残さない。この部品は再生の画面 1 回分で使い回すので、残すと、
         // 音声や映像のトラックがないファイルへ移ったときに、前のファイルのものが再生の情報と診断に出続け、
@@ -289,6 +308,7 @@ class PlayerController(
 
     /** 再生をやめる。表示モードを変えていたら、元へ明示して戻す。 */
     fun stop() {
+        cancelPreload()
         release()
         restoreDisplayMode()
         runCatching {
@@ -339,8 +359,7 @@ class PlayerController(
         // （つないで作った MKV で、端末のデコーダが途中で復号をやめるのを防ぐ。audio/FlacStreamInfoFix）
         // MKV は、読めない形で圧縮されたトラック（zlib の字幕など）だけを読み飛ばす（mkv/LenientMatroskaExtractor）
         val extractors: ExtractorsFactory =
-            if (isTs) tsExtractors()
-            else FlacStreamInfoFix.wrap(LenientMatroskaExtractor.wrap(DefaultExtractorsFactory()))
+            if (isTs) tsExtractors(tsFacts, searchMultiplier) else otherExtractors()
 
         // Media3 の既定（最大 約 144MB）は 32 ビットの端末には大きい。実機では 48MB で足りた
         val loadControl = DefaultLoadControl.Builder()
@@ -377,7 +396,7 @@ class PlayerController(
         p.setVideoSurfaceView(surface)
         p.addListener(listener)
         p.addAnalyticsListener(analytics)
-        p.setMediaItem(MediaItem.fromUri(uri))
+        p.setMediaItem(mediaItemOf(uri, cacheKey))
         if (startPositionMs > 0) p.seekTo(startPositionMs)
         // 表示モードを決めるまでは、再生を始めない
         p.playWhenReady = false
@@ -388,12 +407,101 @@ class PlayerController(
         publish()
     }
 
-    private fun tsExtractors(): ExtractorsFactory {
+    /** TS のほか（MP4、MKV）の読み手。 */
+    private fun otherExtractors(): ExtractorsFactory =
+        FlacStreamInfoFix.wrap(LenientMatroskaExtractor.wrap(DefaultExtractorsFactory()))
+
+    private fun mediaItemOf(uri: Uri, cacheKey: String?): MediaItem =
+        MediaItem.Builder().setUri(uri).setCustomCacheKey(cacheKey).build()
+
+    /** 置き場にある分は置き場から、ない分は上流から読む入力（置き場へは書かない）。 */
+    private fun readThroughCache(cache: Cache, upstream: DataSource.Factory): DataSource.Factory =
+        CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    // ---------- 次のファイルの先読み（仕様書 7.8 節） ----------
+
+    /**
+     * 次のファイルを、音も絵も出さないプレーヤーで開き、開くときに読む所（先頭、索引、末尾）と、はじめの数十秒分を、
+     * 置き場に書いておく。そのファイルを本当に開くとき、置き場にある分はサーバへ取りに行かずに読める
+     * （応答の遅いサーバでは、開くたびの待ちがなくなる）。
+     *
+     * デコーダは使わない（映像と音声の「何もしない」レンダラーを渡す。端末の HW デコーダは 1 つしか使えないことがある）。
+     * 失敗しても、いまの再生には何も知らせない（先読みがないだけで、あとで普通に開ける）。
+     */
+    fun preload(uri: Uri, factory: DataSource.Factory, cacheKey: String) {
+        cancelPreload()
+        val cache = cache ?: return
+        val ts = TS_EXTENSIONS.any { uri.toString().lowercase(Locale.ROOT).endsWith(it) }
+        val writing: DataSource.Factory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(factory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val facts = TsFacts()
+        val source = if (ts) TsPacketDataSource.Factory(writing) { facts.packetSize = it.size } else writing
+        val extractors = if (ts) tsExtractors(facts, FIRST_SEARCH_MULTIPLIER) else otherExtractors()
+        val renderers = RenderersFactory { _, _, _, _, _ ->
+            arrayOf<Renderer>(IdleRenderer(C.TRACK_TYPE_VIDEO), IdleRenderer(C.TRACK_TYPE_AUDIO))
+        }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(PRELOAD_MS, PRELOAD_MS, 1_000, 1_000)
+            .setTargetBufferBytes(PRELOAD_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val p = ExoPlayer.Builder(activity, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(source, extractors))
+            .setLoadControl(loadControl)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                // 決めた量まで読み終えた（または、ファイルの終わりまで読んだ）。プレーヤーは片付ける。置き場の分は残る
+                if (!isLoading && preloader === p && p.totalBufferedDuration > 0) {
+                    Log.i(TAG, "preload: done, ${p.totalBufferedDuration / 1000} s buffered")
+                    cancelPreload()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "preload: failed (${error.errorCodeName})")
+                if (preloader === p) cancelPreload()
+            }
+        })
+        p.setMediaItem(mediaItemOf(uri, cacheKey))
+        p.playWhenReady = false
+        p.prepare()
+        preloader = p
+        Log.i(TAG, "preload: started")
+    }
+
+    /** 先読みをやめる（読んだ分は置き場に残る）。 */
+    fun cancelPreload() {
+        preloader?.release()
+        preloader = null
+    }
+
+    /** 何もしないレンダラー。トラックを選ばせて、読み込みだけを進めるためのもの（デコーダを作らない）。 */
+    private class IdleRenderer(type: Int) : BaseRenderer(type) {
+        override fun getName(): String = "idle"
+
+        override fun render(positionUs: Long, elapsedRealtimeUs: Long) = Unit
+
+        override fun isReady(): Boolean = false
+
+        override fun isEnded(): Boolean = false
+
+        override fun supportsFormat(format: Format): Int = RendererCapabilities.create(
+            if (MimeTypes.getTrackType(format.sampleMimeType) == trackType) C.FORMAT_HANDLED else C.FORMAT_UNSUPPORTED_TYPE,
+        )
+    }
+
+    private fun tsExtractors(facts: TsFacts, searchMultiplier: Int): ExtractorsFactory {
         val flags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
             DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
         val searchBytes = TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * searchMultiplier
         val base = DefaultTsPayloadReaderFactory(flags)
-        val facts = tsFacts
         val readers = object : TsPayloadReader.Factory {
             override fun createInitialPayloadReaders() = base.createInitialPayloadReaders()
 
@@ -935,7 +1043,11 @@ class PlayerController(
         private const val BUFFER_BYTES = 48 shl 20
         private const val SEEK_DEBOUNCE_MS = 400L
         private const val TICK_MS = 500L
+        private const val TAG = "NetPlayer"
         private const val PREPARE_TIMEOUT_MS = 20_000L
+        // 先読みする量: 30 秒分か 24MB の、先に届いた方まで（メモリに持つのは、読み終えるまでの間だけ）
+        private const val PRELOAD_MS = 30_000
+        private const val PRELOAD_BYTES = 24 * 1024 * 1024
 
         /** HDMI の出力の種類（HDMI、HDMI ARC、HDMI eARC = 29。eARC の定数は API 31 からなので、数で書く）。 */
         private val HDMI_DEVICE_TYPES = setOf(AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, 29)

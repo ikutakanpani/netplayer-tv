@@ -287,7 +287,9 @@ fun ServerEditScreen(app: AppServices, server: Server?, onDone: () -> Unit) {
         status = EditStatus("保存しています…", EditStatusKind.BUSY)
         scope.launch {
             try {
-                val saved = withContext(Dispatchers.IO) { app.servers.save(next, password) }
+                val saved = withContext(Dispatchers.IO) {
+                    app.servers.save(next, password).also { app.listings.removeServer(it.id) }
+                }
                 // つなぎ方やパスワードが変わったかもしれないので、作ってある接続と一覧の控えを捨てる
                 app.closeSource(saved.id)
                 if (app.lastListing?.serverId == saved.id) app.lastListing = null
@@ -317,6 +319,7 @@ fun ServerEditScreen(app: AppServices, server: Server?, onDone: () -> Unit) {
                     // 登録を消せたら、そのサーバの再生位置の記録も消す（仕様書 7.8 節）
                     app.resume.deleteServer(initial.id)
                     app.boost.deleteServer(initial.id)
+                    app.listings.removeServer(initial.id)
                 }
                 app.closeSource(initial.id)
                 if (app.lastListing?.serverId == initial.id) app.lastListing = null

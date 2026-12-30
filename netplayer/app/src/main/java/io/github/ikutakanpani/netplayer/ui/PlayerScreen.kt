@@ -349,7 +349,14 @@ private sealed interface PlayerStartAt {
 private data class PlayerOpenPlan(val entry: Entry, val start: PlayerStartAt, val paused: Boolean, val fresh: Boolean)
 
 /** 画面でないスレッドで用意した、PlayerController.open に渡すもの。 */
-private class PlayerPrepared(val uri: Uri, val factory: DataSource.Factory, val startMs: Long, val matchFrameRate: Boolean)
+private class PlayerPrepared(
+    val uri: Uri,
+    val factory: DataSource.Factory,
+    val startMs: Long,
+    val matchFrameRate: Boolean,
+    /** 先読みの置き場。作れなかったら null。 */
+    val cache: androidx.media3.datasource.cache.Cache?,
+)
 
 /** 止まった理由（title が起きたこと、hint が確かめること）。 */
 private class PlayerFault(val title: String, val hint: String?)
@@ -589,7 +596,8 @@ private class PlayerSession(
             }
             awaitDisplayRestored()
             awaitingController = false
-            controller.open(prepared.uri, prepared.factory, prepared.startMs, prepared.matchFrameRate)
+            controller.cache = prepared.cache
+            controller.open(prepared.uri, prepared.factory, prepared.startMs, prepared.matchFrameRate, cacheKeyOf(plan.entry))
         }
     }
 
@@ -623,7 +631,9 @@ private class PlayerSession(
             PlayerStartAt.Beginning -> 0L
             is PlayerStartAt.At -> start.ms
         }
-        return PlayerPrepared(source.mediaUri(plan.entry), source.dataSourceFactory(), startMs, app.settings.matchFrameRate)
+        // 先読みの置き場は、はじめて使うときに作る（ファイルを開くので、画面のスレッドではしない）。作れなければ、なしで進む
+        val cache = runCatching { app.mediaCache }.onFailure { Log.w(TAG, "先読みの置き場を作れなかった", it) }.getOrNull()
+        return PlayerPrepared(source.mediaUri(plan.entry), source.dataSourceFactory(), startMs, app.settings.matchFrameRate, cache)
     }
 
     /** 依頼のとおりの始める位置（仕様書 7.8 節）。 */
@@ -648,6 +658,7 @@ private class PlayerSession(
         if (exited || awaitingController) return
         val wasPlaying = playback.playing
         playback = state
+        maybePreloadNext(state)
         // 操作のバーは、再生が始まった（再開した、読み込み待ちが明けた、移った先のファイルが始まった）所から数え直して消す
         if (state.playing && !wasPlaying && controlsVisible) keepControls()
         if (state.error == null && state.durationMs > 0) {
@@ -713,6 +724,43 @@ private class PlayerSession(
         if (!was && retryWhenOnline && fault != null && !inBackground) {
             say("ネットワークがつながったので、やり直します")
             retry()
+        }
+    }
+
+    /** 先読みの置き場でのファイルの名前。サーバの側でファイルが替わったら（大きさか更新日時が変われば）、別のものとして扱う。 */
+    private fun cacheKeyOf(target: Entry): String = "${server.id}|${target.path}|${target.size}|${target.modifiedMs}"
+
+    /** 先読みを頼んだファイル（Entry.path）。同じファイルを二度は頼まない。 */
+    private var preloadAskedFor: String? = null
+
+    /**
+     * 連続再生で、いまのファイルの後半に入ったら、次のファイルの先読みを始める（仕様書 7.8 節）。
+     * 長さが取れないファイル、並びの最後のファイル、連続再生がオフのときは、しない。
+     */
+    private fun maybePreloadNext(state: PlaybackState) {
+        if (!app.settings.continuous || !state.playing || state.durationMs <= 0) return
+        if (state.positionMs < state.durationMs / 2) return
+        val now = entry
+        if (preloadAskedFor == now.path) return
+        val files = request.siblings.filter { !it.isDirectory }
+        val index = files.indexOfFirst { it.path == now.path }
+        val next = if (index >= 0) files.getOrNull(index + 1) else null
+        preloadAskedFor = now.path
+        if (next == null) return
+        scope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    val source = app.source(server)
+                    source.mediaUri(next) to source.dataSourceFactory()
+                }
+                // 待っている間に、別のファイルへ移った・画面を出た・止まったなら、しない
+                if (exited || inBackground || fault != null || entry.path != now.path) return@launch
+                controller.preload(prepared.first, prepared.second, cacheKeyOf(next))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "次のファイルの先読みを始められなかった", e)
+            }
         }
     }
 

@@ -28,8 +28,8 @@ android {
         applicationId = "io.github.ikutakanpani.netplayer"
         minSdk = 28
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 9
+        versionName = "0.2.7"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         externalNativeBuild {
             // 16KB ページの整列でリンクする（仕様書 3.3 節）
