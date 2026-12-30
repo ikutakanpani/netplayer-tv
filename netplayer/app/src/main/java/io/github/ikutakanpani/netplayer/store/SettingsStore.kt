@@ -43,6 +43,30 @@ class SettingsStore(context: Context) {
         get() = read(KEY_SHOW_HIDDEN, false)
         set(value) = write(KEY_SHOW_HIDDEN, value)
 
+    /** 新しい版があるかを、起動のときに自動で確かめる（1 日 1 回まで）。既定 true */
+    var updateCheck: Boolean
+        get() = read(KEY_UPDATE_CHECK, true)
+        set(value) = write(KEY_UPDATE_CHECK, value)
+
+    /** 最後に更新を確かめた時刻（1970 年からのミリ秒）。まだなら 0。 */
+    var lastUpdateCheckMs: Long
+        get() = synchronized(lock) { loaded().optLong(KEY_LAST_UPDATE_CHECK, 0) }
+        set(value) = synchronized(lock) {
+            val values = loaded()
+            values.put(KEY_LAST_UPDATE_CHECK, value)
+            save(values)
+        }
+
+    /** 最後に確かめたときに見つけた最新の Release（Updater が決めた形の文字列）。なければ空。 */
+    var updateFound: String
+        get() = synchronized(lock) { loaded().optString(KEY_UPDATE_FOUND, "") }
+        set(value) = synchronized(lock) {
+            val values = loaded()
+            if (values.optString(KEY_UPDATE_FOUND, "") == value) return
+            values.put(KEY_UPDATE_FOUND, value)
+            save(values)
+        }
+
     /** 再生中の左キーで戻る秒数（[SEEK_SECONDS_CHOICES] のどれか）。既定 10 */
     var seekBackSeconds: Int
         get() = readSeconds(KEY_SEEK_BACK_SECONDS, DEFAULT_SEEK_BACK_SECONDS)
@@ -121,6 +145,9 @@ class SettingsStore(context: Context) {
         private const val KEY_SHOW_HIDDEN = "showHidden"
         private const val KEY_SEEK_BACK_SECONDS = "seekBackSeconds"
         private const val KEY_SEEK_FORWARD_SECONDS = "seekForwardSeconds"
+        private const val KEY_UPDATE_CHECK = "updateCheck"
+        private const val KEY_LAST_UPDATE_CHECK = "lastUpdateCheckMs"
+        private const val KEY_UPDATE_FOUND = "updateFound"
 
         // ファイルはアプリに 1 つなので、ロックとメモリの中身もプロセスに 1 つにする
         // （SettingsStore を 2 つ作っても、片方で変えた値がもう片方でも読める）

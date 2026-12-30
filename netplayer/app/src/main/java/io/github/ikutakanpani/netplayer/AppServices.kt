@@ -28,6 +28,9 @@ class AppServices(val context: Context) {
     val settings = SettingsStore(context)
     val boost = BoostStore(context)
 
+    /** アプリの更新（仕様書 13.1 節）。 */
+    val updater = io.github.ikutakanpani.netplayer.update.Updater(context, settings)
+
     /** フォルダの一覧の控え（仕様書 9.3 節）。 */
     internal val listings = ListingCache(context)
 

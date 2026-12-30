@@ -37,9 +37,11 @@ import io.github.ikutakanpani.netplayer.AppServices
 import io.github.ikutakanpani.netplayer.LastPlayed
 import io.github.ikutakanpani.netplayer.Server
 import io.github.ikutakanpani.netplayer.ServerType
+import io.github.ikutakanpani.netplayer.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val KEY_UPDATE = "update"
 private const val KEY_RESUME = "resume"
 private const val KEY_ADD = "add"
 private const val KEY_TAB_NETWORK = "tab:network"
@@ -49,13 +51,23 @@ private fun serverKey(id: Long) = "server:$id"
 private fun infoKey(id: Long) = "info:$id"
 private fun tabKey(tab: MainTab) = if (tab == MainTab.NETWORK) KEY_TAB_NETWORK else KEY_TAB_SETTINGS
 
-/** ホームに出すもの（保存から読んだもの）。 */
-private class HomeContents(val servers: List<Server>, val last: LastPlayed?)
+/**
+ * ホームに出すもの（保存から読んだもの）。
+ * @param checksUpdate 新しい版があるかを、自動で確かめる設定か
+ * @param knownUpdate 前に見つけた新しい版（自動で確かめる設定のときだけ）
+ */
+private class HomeContents(
+    val servers: List<Server>,
+    val last: LastPlayed?,
+    val checksUpdate: Boolean,
+    val knownUpdate: UpdateInfo?,
+)
 
 /**
  * 起動時の画面（仕様書 9.2 節）。利用者の指定で、nPlayer の起動時の画面の骨組みにならう:
  * 上の帯に「ネットワーク」と「＋」（サーバを追加）、中にサーバの一覧（印・名前・種類、右に編集の「i」）、下にタブ（ネットワーク / 設定）。
  * 最後に見ていたファイルがあれば、一覧の上に「続きを見る」（利用者の指定で残した）。操作の説明の行は出さない。
+ * 新しい版が公開されていれば、いちばん上に「更新があります」の行（仕様書 13.1 節。はじめのフォーカスは置かない）。
  * 戻るキーは受けない（アプリを終える。端末の既定の動き）。
  *
  * @param onEditServer null は新しいサーバの追加
@@ -74,6 +86,9 @@ fun HomeScreen(
     val registry = remember { FocusRegistry<String>() }
     // はじめのフォーカスを置き終えたか。それまでは、端末が勝手に当てたフォーカス（組み立ての順で最初の「＋」）を覚えない
     var placed by remember { mutableStateOf(false) }
+    // 公開されている新しい版（なければ null）と、更新の小窓を開いているか
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdate by remember { mutableStateOf(false) }
 
     /** フォーカスが移った項目を覚える（戻ってきたときに、そこへ戻す）。 */
     fun noteFocus(key: String) {
@@ -86,8 +101,11 @@ fun HomeScreen(
             val servers = app.servers.all()
             // 「続きを見る」は、登録の残っているサーバのものだけ出す
             val last = app.resume.last()?.takeIf { last -> servers.any { it.id == last.serverId } }
-            HomeContents(servers, last)
+            val checksUpdate = app.settings.updateCheck
+            // 前に見つけた新しい版は、すぐに出す（通信しない）
+            HomeContents(servers, last, checksUpdate, if (checksUpdate) app.updater.known() else null)
         }
+        update = loaded.knownUpdate
         data = loaded
         // はじめのフォーカスの候補（上から順）。サーバが 1 つもなければ「＋」
         val keys = buildList {
@@ -95,15 +113,27 @@ fun HomeScreen(
             loaded.servers.forEach { add(serverKey(it.id)) }
             add(KEY_ADD)
         }
-        val known = keys + loaded.servers.map { infoKey(it.id) } + listOf(KEY_TAB_NETWORK, KEY_TAB_SETTINGS)
+        val known = keys + loaded.servers.map { infoKey(it.id) } +
+            listOfNotNull(KEY_TAB_NETWORK, KEY_TAB_SETTINGS, KEY_UPDATE.takeIf { update != null })
         // 覚えていた項目がなくなっていたら（サーバを削除した、など）、先頭へ
         registry.requestWhenReady(if (focusKey in known) focusKey else keys.first())
         placed = true
+        // 新しい版があるかを確かめる（1 日に 1 回まで。それ以外は通信しない）。確かめられなくても、何も出さない
+        if (loaded.checksUpdate) update = withContext(Dispatchers.IO) { app.updater.check(force = false) }
+    }
+
+    // 更新の小窓を閉じたら、開く前の項目へフォーカスを戻す
+    LaunchedEffect(showUpdate) {
+        if (!showUpdate && placed) registry.requestWhenReady(focusKey)
     }
 
     // 上下左右の行き先のうち、端末の既定の探し方では素直に移らない所だけ、自分で決める
     val firstKey = data?.let { loaded ->
-        if (loaded.last != null) KEY_RESUME else loaded.servers.firstOrNull()?.let { serverKey(it.id) }
+        when {
+            update != null -> KEY_UPDATE
+            loaded.last != null -> KEY_RESUME
+            else -> loaded.servers.firstOrNull()?.let { serverKey(it.id) }
+        }
     }
 
     TabFrame(
@@ -138,6 +168,24 @@ fun HomeScreen(
         // 読み終えるまでは、枠だけを出す（数十ミリ秒）
         val loaded = data
         if (loaded != null) Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            val found = update
+            if (found != null) {
+                FocusRow(
+                    onClick = { showUpdate = true },
+                    onFocus = { noteFocus(KEY_UPDATE) },
+                    modifier = registry.entry(KEY_UPDATE)
+                        // 左右は使わない（「続きを見る」と同じ）
+                        .onPreviewKeyEvent { it.key == Key.DirectionLeft || it.key == Key.DirectionRight }
+                        .fillMaxWidth(),
+                    outlined = true,
+                ) {
+                    Label("更新があります", size = 16.sp, color = LocalTones.current.accent, weight = FontWeight.Bold, maxLines = 1)
+                    Spacer(Modifier.width(12.dp))
+                    Label("版 ${found.version}", Modifier.weight(1f), size = 16.sp, color = LocalTones.current.dim, maxLines = 1)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
             val last = loaded.last
             if (last != null) {
                 val serverName = loaded.servers.firstOrNull { it.id == last.serverId }?.name.orEmpty()
@@ -233,6 +281,7 @@ fun HomeScreen(
                                         Key.DirectionUp -> when {
                                             index > 0 -> serverKey(loaded.servers[index - 1].id)
                                             loaded.last != null -> KEY_RESUME
+                                            update != null -> KEY_UPDATE
                                             else -> KEY_ADD
                                         }
                                         Key.DirectionDown -> loaded.servers.getOrNull(index + 1)?.let { serverKey(it.id) } ?: KEY_TAB_NETWORK
@@ -255,6 +304,9 @@ fun HomeScreen(
             }
         }
     }
+
+    val found = update
+    if (showUpdate && found != null) UpdateDialog(app, found, onDismiss = { showUpdate = false })
 }
 
 /** サーバの行の 2 行目の先頭（種類）。 */

@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.ikutakanpani.netplayer.AppServices
 import io.github.ikutakanpani.netplayer.store.SettingsStore
+import io.github.ikutakanpani.netplayer.update.UpdateException
+import io.github.ikutakanpani.netplayer.update.UpdateInfo
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -81,9 +83,21 @@ private enum class SettingItem(val title: String, val help: String) {
         "診断表示",
         "再生中、画面の隅に、使っているデコーダ、表示モード、コマ落ちの数などを重ねて出します。",
     ),
+    UPDATE_CHECK(
+        "更新を自動で確認する",
+        "オンのとき、起動のときに、新しい版が公開されているかを確かめます（1 日に 1 回まで）。" +
+            "新しい版があれば、起動時の画面のいちばん上に出ます。\n" +
+            "確かめるために、このアプリを公開している GitHub へ通信します。送るのは、アプリの名前と版だけです。",
+    ),
     CLEAR_RESUME(
         "再生位置の記録をすべて消す",
         "すべてのサーバの、続きの位置と「見終えた」の印を消します。サーバの登録は消えません。",
+    ),
+    UPDATE_NOW(
+        "更新を確認",
+        "新しい版が公開されているかを、いま確かめます。新しい版があれば、続けて更新できます。\n" +
+            "更新は、端末のインストールの確認を通して入れます。" +
+            "端末の設定で、このアプリにアプリのインストールを許可しておく必要があります。",
     ),
     ABOUT(
         "このアプリについて",
@@ -100,6 +114,7 @@ private val VALUE_ITEMS = listOf(
     SettingItem.MATCH_FRAME_RATE,
     SettingItem.SHOW_HIDDEN,
     SettingItem.DIAGNOSTICS,
+    SettingItem.UPDATE_CHECK,
 )
 
 /** 設定の値の写し（画面に出すためのもの。作ったあと変えず、変えるときは作り直す）。 */
@@ -123,6 +138,11 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
     var focused by remember { mutableStateOf(SettingItem.RESUME) }
     var confirmClear by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // notice が、うまくいかなかった知らせか（色を替える）
+    var noticeIsError by remember { mutableStateOf(false) }
+    // 「更新を確認」: 確かめている最中か、見つけた新しい版（小窓を開いている間だけ）
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var foundUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     val registry = remember { FocusRegistry<SettingItem>() }
     val scope = rememberCoroutineScope()
 
@@ -135,6 +155,7 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
                     SettingItem.MATCH_FRAME_RATE to app.settings.matchFrameRate,
                     SettingItem.SHOW_HIDDEN to app.settings.showHidden,
                     SettingItem.DIAGNOSTICS to app.settings.diagnostics,
+                    SettingItem.UPDATE_CHECK to app.settings.updateCheck,
                 ),
                 seconds = mapOf(
                     SettingItem.SEEK_BACK to app.settings.seekBackSeconds,
@@ -145,8 +166,8 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
     }
 
     // はじめ、「このアプリについて」から戻ったとき、確認の小窓を閉じたときに、項目へフォーカスを置く
-    LaunchedEffect(values != null, confirmClear, showAbout) {
-        if (values != null && !confirmClear && !showAbout) registry.requestWhenReady(focused)
+    LaunchedEffect(values != null, confirmClear, showAbout, foundUpdate != null) {
+        if (values != null && !confirmClear && !showAbout && foundUpdate == null) registry.requestWhenReady(focused)
     }
 
     if (showAbout) {
@@ -168,8 +189,10 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
                 SettingItem.MATCH_FRAME_RATE -> app.settings.matchFrameRate = value
                 SettingItem.SHOW_HIDDEN -> app.settings.showHidden = value
                 SettingItem.DIAGNOSTICS -> app.settings.diagnostics = value
+                SettingItem.UPDATE_CHECK -> app.settings.updateCheck = value
                 // オンとオフの項目ではない
-                SettingItem.SEEK_BACK, SettingItem.SEEK_FORWARD, SettingItem.CLEAR_RESUME, SettingItem.ABOUT -> Unit
+                SettingItem.SEEK_BACK, SettingItem.SEEK_FORWARD, SettingItem.CLEAR_RESUME, SettingItem.UPDATE_NOW,
+                SettingItem.ABOUT -> Unit
             }
         }
     }
@@ -184,6 +207,29 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
                 SettingItem.SEEK_FORWARD -> app.settings.seekForwardSeconds = value
                 // 秒数の項目ではない
                 else -> Unit
+            }
+        }
+    }
+
+    /** 「更新を確認」: いま確かめて、新しい版があれば更新の小窓を開く。 */
+    fun checkUpdateNow() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        notice = null
+        scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { app.updater.check(force = true) }
+                if (found != null) {
+                    foundUpdate = found
+                } else {
+                    noticeIsError = false
+                    notice = "最新の版です（${app.updater.currentVersion()}）"
+                }
+            } catch (e: UpdateException) {
+                noticeIsError = true
+                notice = e.message
+            } finally {
+                checkingUpdate = false
             }
         }
     }
@@ -223,6 +269,14 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
                         Label(SettingItem.CLEAR_RESUME.title, maxLines = 1)
                     }
                     FocusRow(
+                        onClick = { checkUpdateNow() },
+                        modifier = registry.entry(SettingItem.UPDATE_NOW).fillMaxWidth(),
+                        onFocus = { focused = SettingItem.UPDATE_NOW },
+                    ) {
+                        Label(SettingItem.UPDATE_NOW.title, Modifier.weight(1f), maxLines = 1)
+                        if (checkingUpdate) Label("確認中", size = 16.sp, color = LocalTones.current.dim, maxLines = 1)
+                    }
+                    FocusRow(
                         onClick = { showAbout = true },
                         modifier = registry.entry(SettingItem.ABOUT).fillMaxWidth(),
                         onFocus = { focused = SettingItem.ABOUT },
@@ -240,7 +294,7 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
                 val text = notice
                 if (text != null) {
                     Spacer(Modifier.height(16.dp))
-                    Label(text, size = 16.sp, color = Palette.Ok)
+                    Label(text, size = 16.sp, color = if (noticeIsError) Palette.Error else Palette.Ok)
                 }
             }
         }
@@ -254,12 +308,15 @@ fun SettingsScreen(app: AppServices, onDone: () -> Unit) {
             onConfirm = {
                 scope.launch {
                     withContext(Dispatchers.IO) { app.resume.clearAll() }
+                    noticeIsError = false
                     notice = "再生位置の記録を消しました"
                 }
             },
             onDismiss = { confirmClear = false },
         )
     }
+
+    foundUpdate?.let { found -> UpdateDialog(app, found, onDismiss = { foundUpdate = null }) }
 }
 
 /**
